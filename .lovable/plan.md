@@ -1,46 +1,89 @@
 # 2026 Historical Preview (admin, read-only)
 
-## What I found
-- **No 2026 reader is confirmed.** The app has one admin data source: `GET /admin/gamelens/claim-health?run_id=…&season=…`, used only for the 2025 pilot. It returns season-level aggregates, with no per-game rows or claims. I tried three likely per-game addresses on the service and none exist. I could not test whether the existing endpoint accepts a 2026 run, because that needs an admin sign-in I don't have here.
-- **So this pass uses verified preview data only**, exactly the figures in your brief, clearly labeled. Nothing connects the browser to BigQuery.
-- **Admin gating today** is done by the service (it answers "admin access required" for non-admins). The preview has no service call of its own, so I'll gate it on the existing admin check (`useMe().is_admin`) and show the same "Admin access required" state otherwise.
+## Status: waiting on the export
+The frozen export from `nfl-stream-406420.GameLens_dev.claim_health_games` is not in this workspace. I checked the project files, your uploads, and saved documents. The service also has no per-game 2026 reader that I can find, and I can't query BigQuery from here. Building starts once you upload the export in the shape below.
+
+## Export shape I can import
+One JSON file, for example `claim_health_games_2026_through_2026-12-06.json`. One entry per final game, including games with no pregame inputs.
+
+```json
+{
+  "source_table": "nfl-stream-406420.GameLens_dev.claim_health_games",
+  "season": 2026,
+  "through_date": "2026-12-06",
+  "exported_at": "2026-12-08T12:00:00Z",
+  "games": [
+    {
+      "game_id": "20261129_CAR@TB",
+      "season": 2026,
+      "week": 12,
+      "week_label": "Week 12",
+      "season_phase": "regular",
+      "game_date": "2026-11-29",
+      "away_team": "CAR",
+      "home_team": "TB",
+      "away_score": 38,
+      "home_score": 20,
+      "status": "Final",
+      "evidence_source": "reconstructed",
+      "graded": true,
+      "pick_status": "pick",
+      "picked_team": "TB",
+      "pick_result": "incorrect",
+      "profile_strength_label": "Mixed Profile",
+      "outcome_confidence_label": "Low",
+      "claims": [
+        {
+          "claim_id": "…",
+          "core_area": "Scoring Efficiency",
+          "claim_text": "…",
+          "grade": "validated"
+        }
+      ]
+    }
+  ]
+}
+```
+
+Allowed values:
+- `evidence_source`: `saved_pregame`, `reconstructed`, `unavailable`
+- `pick_status`: `pick`, `no_pick` (GameLens explicitly made no pick), `unavailable` (inputs missing, so no pick could exist)
+- `pick_result`: `correct`, `incorrect`, or `null` when there is no decided pick
+- `grade`: `validated`, `not_validated`, `neutral_mixed`, `unavailable`
+- `status`: `Final` or `Final/OT`
+- `claims`: empty list for ungraded games; `picked_team`, both labels, and scores may be `null`
+
+If your column names differ, send the export as it is with a note. I'll map the names in one place and won't change any values. The date in the example `game_id` is illustrative; I'll use the stored IDs exactly.
+
+## Check on import (before anything is shown)
+The file must reconcile to 192 finals, 176 graded games, and 5,309 claim rows, with no repeated `game_id`. If it doesn't, I stop and report the differences instead of displaying it. All totals and rates are counted from the game rows, never typed in.
 
 ## What gets built
-1. **Report choice** at the top of `/admin/claim-health`: "2025 Pilot" and "2026 Historical Preview". The pilot and all its tabs stay as they are and remain the default.
-2. **Season overview**: "2026 Season · Through Dec 6, 2026". Leads with 176 of 192 final games graded (91.7%) and 5,309 claims graded. Beneath: 1 saved pregame, 175 reconstructed, 16 pregame inputs unavailable, each with its plain-language meaning. Then compact week rows as the main navigation. No individual claims here.
-3. **Week detail**: coverage and claim outcomes, then a matchup list with final score, evidence source, pick result, and validated/eligible claims. Pick accuracy and claim validation are shown as separate figures. Week 1 shows 16 finals, 0 graded, "Pregame inputs unavailable", and an em dash for the rate.
-4. **Game detail**: matchup, final score, evidence source, pick or "No pick", pick result, profile strength and outcome confidence when available, claim outcomes, football-area breakdown, and a "View claims" expander. "Back to week" keeps the selected week.
-5. A "Reconstructed, not a live track record" marker appears next to every performance figure that comes from reconstructed games, and a "Preview data" label sits on the whole report.
+Unchanged from the earlier proposal: the report choice on `/admin/claim-health` with "2025 Pilot" as the default, the existing admin check, and the season → week → game layout.
 
-The report, week, and game are kept in the page address (for example `?report=2026&week=12&game=CAR@TB`), so back/refresh work and the pilot's existing `grain` setting is untouched.
+1. **Season page**: leads with coverage (graded of finals, claims graded, then saved pregame / reconstructed / inputs unavailable). Results summaries are shown in two separate groups, "Saved pregame" and "Reconstructed", never blended. Then one compact row for every week in the export.
+2. **Week page**: coverage and outcomes split the same way, then every final in the week. Each row shows matchup and score, one evidence label, pick result, and validated/eligible claims side by side. Games without inputs stay in the list, marked "Pregame inputs unavailable".
+3. **Game page**: winner pick and claim outcomes at the top, then football-area results, then expandable claim text. "Back to week" keeps the week.
+4. **Labels**: one evidence label per row or section header rather than on every number. "No pick" and "Pregame inputs unavailable" are different labels with different wording and icons.
+5. **Links**: the address holds the report, week, and full stored `game_id` (encoded), so refresh and shared links open the same game.
 
-## Counting rules (one small tested helper)
+## Counting rules
+- Coverage: each game once.
 - Claim validation = validated ÷ eligible graded claims (neutral/mixed included, unavailable excluded).
-- Pick accuracy = correct ÷ (correct + incorrect). No-pick games add nothing.
-- Every rate shows its numerator and denominator. Zero denominator shows "—".
-
-## Gaps in the supplied figures (shown as unavailable, not filled in)
-- **Weeks**: only Weeks 1, 4, and 12 have any verified figures. The week list will show those three, in order, with a note that the remaining weeks appear once a reader supplies them. I won't assume how many weeks there are or their totals.
-- **Week 4 and Week 12 totals** and their other games: unavailable; each week lists only its one verified game.
-- **PIT at CLE**: final score and football-area breakdown were not supplied.
-- **CAR at TB**: the split of the 12 non-validated claims into missed, neutral/mixed, and unavailable was not supplied. The areas do add up (12 + 8 + 0 + 0 = 20 of 32).
-- **Season-wide** claim validation rate and pick accuracy: unavailable.
-- **Claim text**: "View claims" opens to "Claim text not yet supplied".
-
-## Missing API fields (for the handoff note)
-A 2026 reader would need: season totals and as-of date; per-week finals, graded games, claims, and outcome counts; per-game score, evidence source, pick, pick result, profile strength, outcome confidence, claim outcome counts, and per-area validated/eligible counts; and per-claim text and grade.
+- Pick accuracy = correct ÷ (correct + incorrect). No-pick and unavailable games add nothing.
+- Each rate shows its numerator and denominator; a zero denominator shows "—".
 
 ## Technical details
-- `src/lib/claim-health-preview.ts`: types, the verified figures, and the two rate helpers. Shaped like a per-game reader response so a live source can replace it later.
+- The export is stored as a project data file loaded only when an admin opens the 2026 report, so it doesn't slow the rest of the app. It ships with the admin page's code, so a signed-in non-admin could technically find it. I'll keep it out of the published site by leaving this unpublished, as you asked.
+- `src/lib/claim-health-preview.ts`: export types, import check, and the season/week/game summaries and rate helpers.
 - `src/components/admin/HistoricalPreview.tsx`: the three levels, reusing the existing Card, Table, Badge, and Collapsible components.
-- `src/pages/AdminClaimHealth.tsx`: add the report switcher only; the pilot code is not otherwise changed.
-- `src/test/claim-health-preview.test.tsx`: season → week → game → back keeps the week; Week 1 empty state and em dash; PIT–CLE counts toward claims and adds zero picks; CAR–TB shows "Pick missed", 20 of 32, and the four area counts; rate helpers including zero denominators; non-admins don't see the preview.
-- The preview figures ship inside the admin page's code, so a signed-in non-admin could technically find them. They are aggregate counts with no personal data. Tell me if you'd rather wait for a service-side reader.
+- `src/pages/AdminClaimHealth.tsx`: report switcher only; pilot code otherwise untouched.
+- `src/test/claim-health-preview.test.tsx`: reconciliation totals; Week 1 shows 16 finals, 0 graded, "—"; PIT at CLE shows saved pregame, no pick, 11 validated / 6 missed / 8 neutral-mixed and adds zero picks; CAR at TB shows Carolina 38–20, missed Tampa Bay pick, 20/32, and areas 12/12, 8/9, 0/5, 0/6; season → week → game → back; deep link by `game_id`; non-admins don't see the report.
 
 ## Verification and handoff
 - Tests, type check, and build.
-- Desktop and mobile checks with screenshots of the season overview and CAR–TB detail. If I can't sign in as an admin here, the screenshots come from the same page with sign-in simulated, and I'll say so.
-- Steps to open the preview, and a note marking every value as "verified preview data" (none will be from a live reader in this pass).
+- Desktop and mobile screenshots of the season overview, one fully populated week, and CAR at TB with claims expanded. If I can't sign in as an admin here, I'll capture the same page with sign-in simulated and say so.
+- Steps to open the preview, and a note that every value comes from the frozen export (none from a live reader).
 
 ## Not in this pass
-Production tables, backend collection rules, scheduled jobs, new service endpoints, publishing, or deployment.
+Publishing, production tables, collection jobs, new service endpoints, or deployment.
