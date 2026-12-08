@@ -160,6 +160,8 @@ export interface PickCounts {
   incorrect: number;
   noPick: number;
   undecided: number;
+  /** Games with no usable pregame inputs: no pick could exist. */
+  unavailable: number;
   /** Picks that count toward accuracy: correct plus incorrect. */
   decided: number;
 }
@@ -172,13 +174,14 @@ export interface GroupSummary {
 }
 
 export function summarizeGames(games: PreviewGame[]): GroupSummary {
-  const picks: PickCounts = { correct: 0, incorrect: 0, noPick: 0, undecided: 0, decided: 0 };
+  const picks: PickCounts = { correct: 0, incorrect: 0, noPick: 0, undecided: 0, unavailable: 0, decided: 0 };
   for (const game of games) {
     const outcome = pickOutcome(game);
     if (outcome === "correct") picks.correct += 1;
     else if (outcome === "incorrect") picks.incorrect += 1;
     else if (outcome === "no_pick") picks.noPick += 1;
     else if (outcome === "undecided") picks.undecided += 1;
+    else picks.unavailable += 1;
   }
   picks.decided = picks.correct + picks.incorrect;
   return {
@@ -195,7 +198,7 @@ export interface SourceSplit {
   unavailable: GroupSummary;
 }
 
-/** Saved-pregame and reconstructed results are always summarized apart. */
+/** Saved-pregame and reconstructed results summarized apart, for the data details. */
 export function splitBySource(games: PreviewGame[]): SourceSplit {
   const of = (source: EvidenceSource) => summarizeGames(games.filter((g) => g.evidence_source === source));
   return { savedPregame: of("saved_pregame"), reconstructed: of("reconstructed"), unavailable: of("unavailable") };
@@ -206,7 +209,6 @@ export interface WeekSummary {
   label: string;
   games: PreviewGame[];
   all: GroupSummary;
-  bySource: SourceSplit;
 }
 
 export function summarizeWeeks(data: PreviewExport): WeekSummary[] {
@@ -223,7 +225,6 @@ export function summarizeWeeks(data: PreviewExport): WeekSummary[] {
       label: games[0].week_label || `Week ${week}`,
       games,
       all: summarizeGames(games),
-      bySource: splitBySource(games),
     }));
 }
 
@@ -258,14 +259,106 @@ export function findGame(data: PreviewExport, gameId: string | null): PreviewGam
   return data.games.find((g) => g.game_id === gameId) ?? null;
 }
 
+// ---------- Football areas ----------
+// Season, area and week summaries count saved-pregame and reconstructed claims
+// together. Rankings are descriptive: lowest validation rate first.
+
+export function areaSlug(area: string): string {
+  return area
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
+/** The football area a link names, or null when the value is not one of them. */
+export function areaFromSlug(slug: string | null): string | null {
+  if (!slug) return null;
+  return AREA_ORDER.find((area) => areaSlug(area) === slug) ?? null;
+}
+
+function claimsInArea(games: PreviewGame[], area: string): PreviewClaim[] {
+  return games.flatMap((game) => game.claims.filter((claim) => claim.core_area === area));
+}
+
+/** Validated, missed and neutral/mixed claims for one area across the given games. */
+export function summarizeArea(games: PreviewGame[], area: string): ClaimCounts {
+  return countClaims(claimsInArea(games, area));
+}
+
+export interface AreaSummary {
+  area: string;
+  counts: ClaimCounts;
+}
+
+/** Areas with eligible claims, lowest validation rate first. */
+export function rankAreas(games: PreviewGame[]): AreaSummary[] {
+  const names = new Set([...AREA_ORDER, ...games.flatMap((game) => game.claims.map((claim) => claim.core_area))]);
+  return [...names]
+    .map((area) => ({ area, counts: summarizeArea(games, area) }))
+    .filter(({ counts }) => counts.eligible > 0)
+    .sort((a, b) => a.counts.validated / a.counts.eligible - b.counts.validated / b.counts.eligible);
+}
+
+/** The area or tied areas with the lowest validation rate in the given games. */
+function lowestAreas(games: PreviewGame[]): string[] {
+  const ranked = rankAreas(games);
+  if (ranked.length === 0) return [];
+  const lowestRate = ranked[0].counts.validated / ranked[0].counts.eligible;
+  return ranked
+    .filter(({ counts }) => counts.validated / counts.eligible === lowestRate)
+    .map(({ area }) => area);
+}
+
+export interface AreaWeekResult {
+  week: number;
+  label: string;
+  counts: ClaimCounts;
+  /** True when this area had the lowest rate of all areas that week. */
+  lowest: boolean;
+}
+
+/** One area's results for every week, in chronological order. */
+export function areaByWeek(weeks: WeekSummary[], area: string): AreaWeekResult[] {
+  return weeks.map((week) => ({
+    week: week.week,
+    label: week.label,
+    counts: summarizeArea(week.games, area),
+    lowest: lowestAreas(week.games).includes(area),
+  }));
+}
+
+/** In how many graded weeks an area had the lowest validation rate. */
+export function lowestWeekCount(weeks: WeekSummary[], area: string): { lowest: number; gradedWeeks: number } {
+  const graded = weeks.filter((week) => week.all.graded > 0);
+  return {
+    lowest: graded.filter((week) => lowestAreas(week.games).includes(area)).length,
+    gradedWeeks: graded.length,
+  };
+}
+
+/** Claims grouped by whether the game's winner pick was correct or missed. */
+export function claimsByPickOutcome(games: PreviewGame[]): { correctPick: ClaimCounts; missedPick: ClaimCounts } {
+  const claimsFor = (outcome: PickOutcome) =>
+    countClaims(games.filter((game) => pickOutcome(game) === outcome).flatMap((game) => game.claims));
+  return { correctPick: claimsFor("correct"), missedPick: claimsFor("incorrect") };
+}
+
+/** Eligible saved-pregame claims in the given games, optionally for one area. */
+export function savedPregameClaims(games: PreviewGame[], area?: string | null): number {
+  const saved = games.filter((game) => game.evidence_source === "saved_pregame");
+  const claims = area ? claimsInArea(saved, area) : saved.flatMap((game) => game.claims);
+  return countClaims(claims).eligible;
+}
+
 // ---------- Links ----------
 
 export const PREVIEW_REPORT = "2026";
 
-/** Address of a preview level. The full stored game_id is used for games. */
-export function previewHref(target: { week?: number; gameId?: string } = {}): string {
+/** Address of a preview level. The full stored game_id is used for games; the selected area travels with it. */
+export function previewHref(target: { week?: number; gameId?: string; area?: string | null } = {}): string {
   const params = new URLSearchParams({ report: PREVIEW_REPORT });
   if (target.week !== undefined) params.set("week", String(target.week));
   if (target.gameId) params.set("game", target.gameId);
+  if (target.area) params.set("area", areaSlug(target.area));
   return `/admin/claim-health?${params.toString()}`;
 }

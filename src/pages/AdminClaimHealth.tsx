@@ -249,11 +249,13 @@ export default function AdminClaimHealth() {
       <div className="mx-auto max-w-7xl space-y-6">
         <header className="space-y-3">
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">Admin Calibration &amp; Claim Health</h1>
-          <p className="max-w-3xl text-sm text-muted-foreground">
-            Tracks two distinct things: game-level calibration (did directional reads align with results?)
-            and claim health (were GameLens claims supported by postgame data?). These are not the same as
-            winner prediction accuracy.
-          </p>
+          {report === "pilot" && (
+            <p className="max-w-3xl text-sm text-muted-foreground">
+              Tracks two distinct things: game-level calibration (did directional reads align with results?)
+              and claim health (were GameLens claims supported by postgame data?). These are not the same as
+              winner prediction accuracy.
+            </p>
+          )}
           <ReportSwitcher current={report} />
         </header>
 

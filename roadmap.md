@@ -45,3 +45,11 @@
 - [x] Matchups: game row and Matchup Lab action as real links (new-tab support)
 - [x] Descriptive tab titles (Game Details + Lab) and fresh-tab Matchup Briefing context recovered from the game ID
 - [x] Admin 2026 Historical Preview (season → week → game) from the frozen export, behind the report switcher on /admin/claim-health; unpublished
+
+## 2026 Historical Preview: season-performance revision
+- [x] Reporting module: area summaries, ranking, weekly results, lowest-week count, claims held by pick outcome, saved-pregame counts, area links
+- [x] Season page: pick record first, four selectable areas, week list, collapsed Pick details and Data details
+- [x] Area carried through season → week → game → back; week overall rate and selected-area rate labelled separately
+- [x] Game page: score, pick, areas first; claims behind "View supporting claims"
+- [x] Tests for every agreed figure and back navigation; type check and build
+- [x] Review screenshots: desktop and mobile season + Disruption and Turnovers, plus phone-height first screen before and after tapping the area
