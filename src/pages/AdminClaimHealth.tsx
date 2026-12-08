@@ -1,5 +1,5 @@
-import { Component, useCallback, useMemo, type ErrorInfo, type ReactNode } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Component, Suspense, lazy, useCallback, useMemo, type ErrorInfo, type ReactNode } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import AppShell from "@/components/AppShell";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -56,6 +56,9 @@ import {
 import { ApiError } from "@/lib/nfl-api";
 import { ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { PREVIEW_REPORT, previewHref } from "@/lib/claim-health-preview";
+
+const HistoricalPreview = lazy(() => import("@/components/admin/HistoricalPreview"));
 
 const RUN_ID = "full_2025_reg_post_claim_matrix_pilot";
 const SEASON = "2025";
@@ -204,7 +207,77 @@ function sectionMeta(data: ClaimHealthResponse | undefined, id: string): Section
   return (data?.section_metadata?.[id] ?? {}) as SectionMeta;
 }
 
+type ReportId = "pilot" | typeof PREVIEW_REPORT;
+
+const REPORTS: Array<{ id: ReportId; label: string }> = [
+  { id: "pilot", label: "2025 Pilot" },
+  { id: PREVIEW_REPORT, label: "2026 Historical Preview" },
+];
+
+function reportHref(id: ReportId): string {
+  return id === "pilot" ? "/admin/claim-health" : previewHref();
+}
+
+function ReportSwitcher({ current }: { current: ReportId }) {
+  return (
+    <nav aria-label="Report" className="inline-flex flex-wrap gap-1 rounded-lg bg-muted/60 p-1">
+      {REPORTS.map((report) => (
+        <Link
+          key={report.id}
+          to={reportHref(report.id)}
+          aria-current={report.id === current ? "page" : undefined}
+          className={cn(
+            "inline-flex min-h-[36px] items-center rounded-md px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            report.id === current
+              ? "bg-background text-foreground shadow-sm"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          {report.label}
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
 export default function AdminClaimHealth() {
+  const [searchParams] = useSearchParams();
+  const report: ReportId = searchParams.get("report") === PREVIEW_REPORT ? PREVIEW_REPORT : "pilot";
+
+  return (
+    <AppShell showGuide={false}>
+      <div className="mx-auto max-w-7xl space-y-6">
+        <header className="space-y-3">
+          <h1 className="text-2xl font-semibold tracking-tight text-foreground">Admin Calibration &amp; Claim Health</h1>
+          <p className="max-w-3xl text-sm text-muted-foreground">
+            Tracks two distinct things: game-level calibration (did directional reads align with results?)
+            and claim health (were GameLens claims supported by postgame data?). These are not the same as
+            winner prediction accuracy.
+          </p>
+          <ReportSwitcher current={report} />
+        </header>
+
+        {report === PREVIEW_REPORT ? (
+          <AdminErrorBoundary>
+            <Suspense
+              fallback={
+                <Card>
+                  <CardContent className="p-8 text-sm text-muted-foreground">Loading 2026 historical preview…</CardContent>
+                </Card>
+              }
+            >
+              <HistoricalPreview />
+            </Suspense>
+          </AdminErrorBoundary>
+        ) : (
+          <PilotReport />
+        )}
+      </div>
+    </AppShell>
+  );
+}
+
+function PilotReport() {
   const [searchParams, setSearchParams] = useSearchParams();
   const rawGrain = searchParams.get("grain");
   const grain: ClaimHealthGrain = isClaimHealthGrain(rawGrain) ? rawGrain : "week";
@@ -221,59 +294,49 @@ export default function AdminClaimHealth() {
   const { data, isLoading, isFetching, error } = useClaimHealth(RUN_ID, SEASON, grain);
 
   return (
-    <AppShell showGuide={false}>
-      <div className="mx-auto max-w-7xl space-y-6">
-        <header className="space-y-2">
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground">Admin Calibration &amp; Claim Health</h1>
-          <p className="max-w-3xl text-sm text-muted-foreground">
-            Tracks two distinct things: game-level calibration (did directional reads align with results?)
-            and claim health (were GameLens claims supported by postgame data?). These are not the same as
-            winner prediction accuracy.
-          </p>
-          {data && (
-            <div className="flex flex-wrap gap-x-6 gap-y-1 pt-2 text-xs text-muted-foreground">
-              {data.run_id && <span>run_id: <span className="font-mono text-foreground/80">{data.run_id}</span></span>}
-              {data.season !== undefined && <span>season: <span className="font-mono text-foreground/80">{String(data.season)}</span></span>}
-              {data.generated_at && <span>generated_at: <span className="font-mono text-foreground/80">{data.generated_at}</span></span>}
-              {data.scope && <span>scope: <span className="font-mono text-foreground/80">{data.scope}</span></span>}
-              {data.status && <span>status: <span className="font-mono text-foreground/80">{data.status}</span></span>}
-              {typeof data.available === "boolean" && <span>available: <span className="font-mono text-foreground/80">{String(data.available)}</span></span>}
-            </div>
-          )}
-        </header>
+    <>
+      {data && (
+        <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs text-muted-foreground">
+          {data.run_id && <span>run_id: <span className="font-mono text-foreground/80">{data.run_id}</span></span>}
+          {data.season !== undefined && <span>season: <span className="font-mono text-foreground/80">{String(data.season)}</span></span>}
+          {data.generated_at && <span>generated_at: <span className="font-mono text-foreground/80">{data.generated_at}</span></span>}
+          {data.scope && <span>scope: <span className="font-mono text-foreground/80">{data.scope}</span></span>}
+          {data.status && <span>status: <span className="font-mono text-foreground/80">{data.status}</span></span>}
+          {typeof data.available === "boolean" && <span>available: <span className="font-mono text-foreground/80">{String(data.available)}</span></span>}
+        </div>
+      )}
 
-        <AdminErrorBoundary>
-          {isLoading && !data && (
-            <Card>
-              <CardContent className="p-8 text-sm text-muted-foreground">
-                Loading claim health…
-              </CardContent>
-            </Card>
-          )}
+      <AdminErrorBoundary>
+        {isLoading && !data && (
+          <Card>
+            <CardContent className="p-8 text-sm text-muted-foreground">
+              Loading claim health…
+            </CardContent>
+          </Card>
+        )}
 
-          {error && !data && <ErrorState error={error} />}
+        {error && !data && <ErrorState error={error} />}
 
-          {data && (
-            <TooltipProvider delayDuration={150}>
-              <HowToRead data={data} />
-              <DashboardTabs data={data} grain={grain} onGrainChange={handleGrainChange} isFetching={isFetching} />
-            </TooltipProvider>
-          )}
+        {data && (
+          <TooltipProvider delayDuration={150}>
+            <HowToRead data={data} />
+            <DashboardTabs data={data} grain={grain} onGrainChange={handleGrainChange} isFetching={isFetching} />
+          </TooltipProvider>
+        )}
 
-          {!isLoading && !data && !error && (
-            <Card>
-              <CardContent className="p-8 text-sm text-muted-foreground">
-                No claim health data available.
-              </CardContent>
-            </Card>
-          )}
+        {!isLoading && !data && !error && (
+          <Card>
+            <CardContent className="p-8 text-sm text-muted-foreground">
+              No claim health data available.
+            </CardContent>
+          </Card>
+        )}
 
-          {isFetching && data && (
-            <div className="text-xs text-muted-foreground">Refreshing…</div>
-          )}
-        </AdminErrorBoundary>
-      </div>
-    </AppShell>
+        {isFetching && data && (
+          <div className="text-xs text-muted-foreground">Refreshing…</div>
+        )}
+      </AdminErrorBoundary>
+    </>
   );
 }
 

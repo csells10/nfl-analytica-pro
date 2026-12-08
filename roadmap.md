@@ -44,3 +44,4 @@
 - [x] Login card: consolidate contact block into "Access by invitation. Request access" plus copyable address
 - [x] Matchups: game row and Matchup Lab action as real links (new-tab support)
 - [x] Descriptive tab titles (Game Details + Lab) and fresh-tab Matchup Briefing context recovered from the game ID
+- [x] Admin 2026 Historical Preview (season → week → game) from the frozen export, behind the report switcher on /admin/claim-health; unpublished
