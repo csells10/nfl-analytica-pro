@@ -53,3 +53,10 @@
 - [x] Game page: score, pick, areas first; claims behind "View supporting claims"
 - [x] Tests for every agreed figure and back navigation; type check and build
 - [x] Review screenshots: desktop and mobile season + Disruption and Turnovers, plus phone-height first screen before and after tapping the area
+
+## 2026 Claim Health: live dev API connection (draft only)
+- [x] Season endpoint client and per-scope query hooks against the fixed dev candidate origin, kept out of the persisted cache
+- [x] Season, week and game screens render the server's figures; frozen export and its counting code removed
+- [x] Loading, empty, 401, 403, 404 and retryable error states; pending results in grey; capture time in Eastern time
+- [x] Tests with mocked signed-in responses for the DAL@SEA and MIN@NE checkpoints; layout screenshots
+- [ ] Live signed-in request against the dev candidate — needs Christian's admin session in the draft preview

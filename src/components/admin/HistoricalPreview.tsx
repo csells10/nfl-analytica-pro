@@ -1,6 +1,5 @@
 import { type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
 import {
   Ban,
   BookmarkCheck,
@@ -8,6 +7,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Equal,
   History,
   Minus,
@@ -16,64 +16,54 @@ import {
 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useMe } from "@/lib/admin-api";
 import { formatGameDate } from "@/lib/game-display";
+import { ApiError } from "@/lib/nfl-api";
 import { getKnownTeam } from "@/lib/nfl-teams";
 import { cn } from "@/lib/utils";
 import {
-  EXPECTED_TOTALS,
-  areaBreakdown,
-  areaByWeek,
-  areaFromSlug,
-  areaSlug,
-  claimsByPickOutcome,
-  countClaims,
-  findGame,
-  formatRate,
-  lowestWeekCount,
-  parsePreviewExport,
-  pickOutcome,
-  previewHref,
-  rankAreas,
-  rate,
-  reconcileExport,
-  savedPregameClaims,
-  splitBySource,
-  summarizeArea,
-  summarizeGames,
-  summarizeWeeks,
-  type AreaWeekResult,
+  useGameDetail,
+  useSeasonOverview,
+  useWeekDetail,
+  type AreaCounts,
+  type BasicSummary,
   type ClaimCounts,
   type ClaimGrade,
   type EvidenceSource,
-  type GroupSummary,
+  type GameCapture,
+  type GameClaim,
   type PickOutcome,
-  type PreviewClaim,
-  type PreviewExport,
-  type PreviewGame,
-  type Reconciliation,
-  type WeekSummary,
+  type ReportGame,
+  type ReportGameDetail,
+  type ReportStatus,
+  type SeasonResponse,
+  type SeasonWeek,
+  type Summary,
+  type WeekResponse,
+} from "@/lib/claim-health-season-api";
+import {
+  areaByWeek,
+  areaFromSlug,
+  areaSlug,
+  findArea,
+  formatCaptureTime,
+  formatFraction,
+  lowestWeekCount,
+  orderAreas,
+  previewHref,
+  rankAreas,
+  shareOf,
+  weekFromParams,
+  weekKey,
+  weekRef,
+  type AreaWeekResult,
+  type WeekRef,
 } from "@/lib/claim-health-preview";
 
 const LINK_FOCUS =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background";
-
-async function loadPreviewExport(): Promise<PreviewExport | null> {
-  const module = await import("@/data/claim-health-games-2026.json");
-  return parsePreviewExport(module.default as unknown);
-}
-
-function usePreviewExport() {
-  return useQuery({
-    queryKey: ["admin-claim-health-preview", "2026"],
-    queryFn: loadPreviewExport,
-    staleTime: Infinity,
-    retry: false,
-    // A bundled file: keep it out of the persisted browser cache.
-    meta: { persist: false },
-  });
-}
 
 // ---------- Entry (admin gate) ----------
 
@@ -88,23 +78,48 @@ export default function HistoricalPreview() {
       />
     );
   }
-  return <PreviewReport />;
+  return <LiveReport />;
 }
 
-function PreviewReport() {
-  const { data, isLoading, isError } = usePreviewExport();
-  if (isLoading) return <Notice title="Loading 2026 historical preview…" />;
-  if (isError || !data) {
+function LiveReport() {
+  const [searchParams] = useSearchParams();
+  const season = useSeasonOverview();
+  if (season.isLoading) return <Notice title="Loading 2026 season…" />;
+  if (season.error || !season.data) {
     return (
-      <Notice
-        title="2026 historical preview unavailable."
-        detail="The preview export could not be read in a supported shape."
+      <LoadError
+        error={season.error}
+        subject="the 2026 season"
+        onRetry={() => void season.refetch()}
+        retrying={season.isFetching}
       />
     );
   }
-  const reconciliation = reconcileExport(data);
-  if (!reconciliation.ok) return <ReconciliationFailure result={reconciliation} />;
-  return <PreviewLevels data={data} />;
+  const data = season.data;
+  const gameId = searchParams.get("game")?.trim() || null;
+  const weekRequested = !gameId && Boolean(searchParams.get("week")?.trim());
+  const week = weekRequested ? weekFromParams(searchParams, data.weeks) : null;
+  // The selected football area is address state only; an unknown value is ignored.
+  const area = areaFromSlug(searchParams.get("area"));
+
+  return (
+    <div className="space-y-6">
+      <ReportBanner data={data} />
+      {gameId ? (
+        <GameScope gameId={gameId} area={area} />
+      ) : weekRequested ? (
+        week ? (
+          <WeekScope week={week} area={area} />
+        ) : (
+          <Notice title="Week not found." detail="Return to the season to choose a week." />
+        )
+      ) : data.weeks.length === 0 ? (
+        <Notice title="No 2026 games reported yet." detail="The season has no weeks to show." />
+      ) : (
+        <SeasonOverview data={data} area={area} />
+      )}
+    </div>
+  );
 }
 
 function Notice({ title, detail }: { title: string; detail?: string }) {
@@ -118,95 +133,84 @@ function Notice({ title, detail }: { title: string; detail?: string }) {
   );
 }
 
-function ReconciliationFailure({ result }: { result: Reconciliation }) {
-  const rows: Array<[string, number, number]> = [
-    ["Final games", result.finals, EXPECTED_TOTALS.finals],
-    ["Graded games", result.graded, EXPECTED_TOTALS.graded],
-    ["Claim rows", result.claims, EXPECTED_TOTALS.claims],
-    ["Repeated game IDs", result.duplicateGameIds, 0],
-  ];
+/** A failed request, told apart by cause. Raw server text is never shown. */
+function LoadError({
+  error,
+  subject,
+  notFound,
+  onRetry,
+  retrying,
+}: {
+  error: unknown;
+  subject: string;
+  notFound?: { title: string; detail: string };
+  onRetry: () => void;
+  retrying: boolean;
+}) {
+  const kind = error instanceof ApiError ? error.kind : "unknown";
+  let title = `Could not load ${subject}.`;
+  let detail = "The dev API did not respond successfully. Try again.";
+  let canRetry = true;
+  if (kind === "unauthenticated") {
+    title = "Not signed in.";
+    detail = "Your session has expired. Sign in again to view this report.";
+    canRetry = false;
+  } else if (kind === "forbidden") {
+    title = "Admin access required.";
+    detail = "The dev API did not accept this account as an admin for this report.";
+    canRetry = false;
+  } else if (kind === "not-found" && notFound) {
+    ({ title, detail } = notFound);
+    canRetry = false;
+  } else if (kind === "network") {
+    title = "Network error.";
+    detail = "The dev API could not be reached. Check your connection and try again.";
+  } else if (kind === "invalid-response") {
+    title = "2026 report unavailable.";
+    detail = "The dev API returned a response this page does not support, so no figures are shown.";
+  }
   return (
-    <Card>
+    <Card role="alert" data-testid="load-error" data-error-kind={kind}>
       <CardContent className="space-y-3 p-6">
-        <div className="text-base font-medium text-foreground">Export does not reconcile.</div>
-        <p className="text-sm text-muted-foreground">
-          The preview export does not match the expected totals, so no figures are shown.
-        </p>
-        <ul className="space-y-1 text-sm text-muted-foreground">
-          {rows.map(([label, found, expected]) => (
-            <li key={label}>
-              {label}: found <span className="tabular-nums text-foreground">{found.toLocaleString()}</span>, expected{" "}
-              <span className="tabular-nums text-foreground">{expected.toLocaleString()}</span>
-            </li>
-          ))}
-        </ul>
+        <div>
+          <div className="text-base font-medium text-foreground">{title}</div>
+          <div className="mt-1 text-sm text-muted-foreground">{detail}</div>
+        </div>
+        {canRetry && (
+          <Button variant="outline" size="sm" onClick={onRetry} disabled={retrying}>
+            {retrying ? "Retrying…" : "Try again"}
+          </Button>
+        )}
       </CardContent>
     </Card>
   );
 }
 
-// ---------- Levels ----------
-
-function PreviewLevels({ data }: { data: PreviewExport }) {
-  const [searchParams] = useSearchParams();
-  const weeks = summarizeWeeks(data);
-  const gameId = searchParams.get("game");
-  const game = findGame(data, gameId);
-  const weekParam = Number(searchParams.get("week"));
-  const week = weeks.find((w) => w.week === (game ? game.week : weekParam)) ?? null;
-  // The selected football area is address state only; an unknown value is ignored.
-  const area = areaFromSlug(searchParams.get("area"));
-
-  return (
-    <div className="space-y-6">
-      <PreviewBanner data={data} />
-      <Breadcrumb week={week} game={game} area={area} />
-      {gameId && !game ? (
-        <Notice title="Game not found in the preview export." detail="Choose a week to see its games." />
-      ) : game ? (
-        <GameDetail game={game} area={area} />
-      ) : searchParams.get("week") && !week ? (
-        <Notice title="Week not found in the preview export." detail="Return to the season to choose a week." />
-      ) : week ? (
-        <WeekDetail week={week} area={area} />
-      ) : (
-        <SeasonOverview data={data} weeks={weeks} area={area} />
-      )}
-    </div>
-  );
-}
-
-function PreviewBanner({ data }: { data: PreviewExport }) {
+function ReportBanner({ data }: { data: SeasonResponse }) {
+  const through = formatGameDate(data.through_date);
   return (
     <section aria-label="Report scope">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <h2 className="text-xl font-semibold tracking-tight text-foreground">{data.season} Season</h2>
-        <span className="text-sm text-muted-foreground">Through {formatGameDate(data.through_date)}</span>
+        <span className="text-sm text-muted-foreground" data-testid="through-date">
+          {through ? `Through ${through}` : "Through date not reported"}
+        </span>
         <Badge variant="outline" className="border-dashed font-normal text-muted-foreground">
-          Preview data · not a live track record
+          Dev API preview · not a live track record
         </Badge>
       </div>
     </section>
   );
 }
 
-function Breadcrumb({
-  week,
-  game,
-  area,
-}: {
-  week: WeekSummary | null;
-  game: PreviewGame | null;
-  area: string | null;
-}) {
-  if (!week) return null;
+function Breadcrumb({ week, game, area }: { week: WeekRef; game?: ReportGame; area: string | null }) {
   return (
     <nav aria-label="Preview levels" className="flex flex-wrap items-center gap-1 text-sm">
       <CrumbLink to={previewHref({ area })}>Season</CrumbLink>
       <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
       {game ? (
         <>
-          <CrumbLink to={previewHref({ week: week.week, area })}>{week.label}</CrumbLink>
+          <CrumbLink to={previewHref({ week, area })}>{week.label}</CrumbLink>
           <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
           <span className="font-medium text-foreground" aria-current="page">
             {game.away_team} at {game.home_team}
@@ -274,11 +278,11 @@ const PICK: Record<PickOutcome, { label: string; icon: LucideIcon; tone: string 
   no_pick: { label: "No pick", icon: Minus, tone: "text-foreground" },
   undecided: { label: "Pick undecided (tie)", icon: Equal, tone: "text-foreground" },
   unavailable: { label: "Not available", icon: Ban, tone: "text-muted-foreground" },
+  pending: { label: "Pending", icon: Clock, tone: "text-muted-foreground" },
 };
 
-function PickLabel({ game, showTeam = true }: { game: PreviewGame; showTeam?: boolean }) {
-  const outcome = pickOutcome(game);
-  const { label, icon: Icon, tone } = PICK[outcome];
+function PickLabel({ game, showTeam = true }: { game: ReportGame; showTeam?: boolean }) {
+  const { label, icon: Icon, tone } = PICK[game.pick_outcome] ?? PICK.unavailable;
   return (
     <span className="inline-flex flex-col">
       <span className={cn("inline-flex items-center gap-1.5 text-sm font-medium", tone)}>
@@ -290,6 +294,32 @@ function PickLabel({ game, showTeam = true }: { game: PreviewGame; showTeam?: bo
       )}
     </span>
   );
+}
+
+const PENDING: Partial<Record<ReportStatus, { label: string; meaning: string }>> = {
+  pending_final: { label: "Pending final", meaning: "This game is not final yet." },
+  pending_grading: { label: "Pending grading", meaning: "This game is final but has not been graded yet." },
+};
+
+/** Grey marker for a result that does not exist yet. Never counted as unavailable or decided. */
+function PendingLabel({ status }: { status: ReportStatus }) {
+  const pending = PENDING[status];
+  if (!pending) return null;
+  return (
+    <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground" data-testid="pending-label">
+      <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden />
+      {pending.label}
+    </span>
+  );
+}
+
+/** "2 pending final · 1 pending grading", or null when nothing is pending. */
+function pendingText(summary: BasicSummary): string | null {
+  const parts = [
+    ...(summary.pending_final > 0 ? [`${summary.pending_final.toLocaleString()} pending final`] : []),
+    ...(summary.pending_grading > 0 ? [`${summary.pending_grading.toLocaleString()} pending grading`] : []),
+  ];
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 function teamName(abbr: string): string {
@@ -307,10 +337,10 @@ function Figure({ label, value, detail }: { label: string; value: string; detail
 }
 
 /** Claim validation and pick accuracy for one evidence source, shown in the data details. */
-function SourceResults({ source, summary }: { source: "saved_pregame" | "reconstructed"; summary: GroupSummary }) {
+function SourceResults({ source, summary }: { source: "saved_pregame" | "reconstructed"; summary: BasicSummary }) {
   const { claims, picks } = summary;
   const notes = [
-    `${picks.noPick.toLocaleString()} no-pick ${picks.noPick === 1 ? "game" : "games"}`,
+    `${picks.no_pick.toLocaleString()} no-pick ${picks.no_pick === 1 ? "game" : "games"}`,
     ...(picks.undecided > 0 ? [`${picks.undecided} undecided (tie)`] : []),
   ];
   return (
@@ -327,12 +357,12 @@ function SourceResults({ source, summary }: { source: "saved_pregame" | "reconst
       <CardContent className="grid grid-cols-2 gap-4">
         <Figure
           label="Claim validation"
-          value={formatRate(claims.validated, claims.eligible)}
+          value={formatFraction(claims.validation_rate)}
           detail={`${claims.validated.toLocaleString()} of ${claims.eligible.toLocaleString()} eligible claims`}
         />
         <Figure
           label="Pick accuracy"
-          value={formatRate(picks.correct, picks.decided)}
+          value={formatFraction(picks.accuracy)}
           detail={`${picks.correct.toLocaleString()} of ${picks.decided.toLocaleString()} decided picks · ${notes.join(" · ")}`}
         />
       </CardContent>
@@ -340,38 +370,48 @@ function SourceResults({ source, summary }: { source: "saved_pregame" | "reconst
   );
 }
 
-function ResultsBySource({ games }: { games: PreviewGame[] }) {
-  const split = splitBySource(games);
-  const hasSaved = split.savedPregame.finals > 0;
-  const hasReconstructed = split.reconstructed.finals > 0;
+function ResultsBySource({ summary }: { summary: Summary }) {
+  const { saved_pregame: saved, reconstructed } = summary.by_evidence;
+  const hasSaved = saved.games > 0;
+  const hasReconstructed = reconstructed.games > 0;
   if (!hasSaved && !hasReconstructed) return null;
   return (
     <section aria-label="Results by evidence source" className="grid gap-4 md:grid-cols-2">
-      {hasSaved && <SourceResults source="saved_pregame" summary={split.savedPregame} />}
-      {hasReconstructed && <SourceResults source="reconstructed" summary={split.reconstructed} />}
+      {hasSaved && <SourceResults source="saved_pregame" summary={saved} />}
+      {hasReconstructed && <SourceResults source="reconstructed" summary={reconstructed} />}
     </section>
   );
 }
 
 // ---------- Shared pieces ----------
 
-function RateWithCounts({ validated, eligible }: { validated: number; eligible: number }) {
+interface RateProps {
+  /** The server's rate for these counts; null when it reported none. */
+  rate: number | null;
+  numerator: number;
+  denominator: number;
+}
+
+function RateWithCounts({ rate, numerator, denominator }: RateProps) {
   return (
     <span className="tabular-nums">
-      <span className="font-medium text-foreground">{formatRate(validated, eligible)}</span>{" "}
+      <span className="font-medium text-foreground">{formatFraction(rate)}</span>{" "}
       <span className="text-xs text-muted-foreground">
-        {validated.toLocaleString()}/{eligible.toLocaleString()}
+        {numerator.toLocaleString()}/{denominator.toLocaleString()}
       </span>
     </span>
   );
 }
 
+function claimRate(counts: ClaimCounts): RateProps {
+  return { rate: counts.validation_rate, numerator: counts.validated, denominator: counts.eligible };
+}
+
 /** One bar on the shared 0–100% scale. The figures beside it carry the meaning. */
-function RateBar({ validated, eligible }: { validated: number; eligible: number }) {
-  const width = (rate(validated, eligible) ?? 0) * 100;
+function RateBar({ rate }: { rate: number | null }) {
   return (
     <span className="block h-2 overflow-hidden rounded-full bg-muted" aria-hidden>
-      <span className="block h-full rounded-full bg-primary" style={{ width: `${width}%` }} />
+      <span className="block h-full rounded-full bg-primary" style={{ width: `${(rate ?? 0) * 100}%` }} />
     </span>
   );
 }
@@ -385,6 +425,11 @@ function SavedPregameNote({ count, children }: { count: number; children?: React
       {children}
     </p>
   );
+}
+
+function savedPregameEligible(summary: Summary, area?: string | null): number {
+  const saved = summary.by_evidence.saved_pregame;
+  return area ? (findArea(saved.areas, area)?.eligible ?? 0) : saved.claims.eligible;
 }
 
 function Details({
@@ -417,22 +462,12 @@ function Details({
   );
 }
 
-function LabelledRate({
-  label,
-  validated,
-  eligible,
-  testId,
-}: {
-  label: string;
-  validated: number;
-  eligible: number;
-  testId: string;
-}) {
+function LabelledRate({ label, counts, testId }: { label: string; counts: ClaimCounts; testId: string }) {
   return (
     <div data-testid={testId}>
       <dt className="text-xs text-muted-foreground">{label}</dt>
       <dd className="mt-0.5 text-base">
-        <RateWithCounts validated={validated} eligible={eligible} />
+        <RateWithCounts {...claimRate(counts)} />
       </dd>
     </div>
   );
@@ -440,27 +475,25 @@ function LabelledRate({
 
 // ---------- 1. Season overview ----------
 
-function SeasonOverview({ data, weeks, area }: { data: PreviewExport; weeks: WeekSummary[]; area: string | null }) {
+function SeasonOverview({ data, area }: { data: SeasonResponse; area: string | null }) {
   return (
     <div className="space-y-6">
-      <PickRecord games={data.games} />
-      <AreaComparison games={data.games} weeks={weeks} selected={area} />
-      <WeekList weeks={weeks} />
+      <PickRecord summary={data.summary} />
+      <AreaComparison summary={data.summary} weeks={data.weeks} selected={area} />
+      <WeekList weeks={data.weeks} />
       <DataDetails data={data} />
     </div>
   );
 }
 
-function PickRecord({ games }: { games: PreviewGame[] }) {
-  const all = summarizeGames(games);
-  const split = splitBySource(games);
-  const { picks } = all;
-  const held = claimsByPickOutcome(games);
+function PickRecord({ summary }: { summary: Summary }) {
+  const { picks, by_evidence: split, claims_by_pick: held } = summary;
   const reconstructedPicks = split.reconstructed.picks.decided;
   const sourceNote =
     picks.decided > 0 && reconstructedPicks === picks.decided
-      ? `All ${picks.decided.toLocaleString()} decided picks in this preview were reconstructed.`
-      : `${reconstructedPicks.toLocaleString()} reconstructed and ${split.savedPregame.picks.decided.toLocaleString()} saved-pregame decided picks.`;
+      ? `All ${picks.decided.toLocaleString()} decided picks were reconstructed.`
+      : `${reconstructedPicks.toLocaleString()} reconstructed and ${split.saved_pregame.picks.decided.toLocaleString()} saved-pregame decided picks.`;
+  const pending = pendingText(summary);
   return (
     <Card data-testid="pick-record">
       <CardContent className="p-0">
@@ -468,7 +501,7 @@ function PickRecord({ games }: { games: PreviewGame[] }) {
           <div>
             <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Winner-pick accuracy</h3>
             <div className="mt-1 text-4xl font-semibold tabular-nums text-foreground">
-              {formatRate(picks.correct, picks.decided)}
+              {formatFraction(picks.accuracy)}
             </div>
             <p className="mt-1 text-sm text-foreground">
               {picks.correct.toLocaleString()} correct of {picks.decided.toLocaleString()} decided picks
@@ -476,9 +509,10 @@ function PickRecord({ games }: { games: PreviewGame[] }) {
             <p className="mt-0.5 text-xs text-muted-foreground">{sourceNote}</p>
           </div>
           <p className="border-t border-border pt-2.5 text-xs text-muted-foreground sm:pt-3 sm:text-sm" data-testid="coverage-line">
-            {all.graded.toLocaleString()} of {all.finals.toLocaleString()} finals graded ·{" "}
-            {split.reconstructed.graded.toLocaleString()} reconstructed · {split.savedPregame.graded.toLocaleString()}{" "}
+            {summary.graded.toLocaleString()} of {summary.finals.toLocaleString()} finals graded ·{" "}
+            {split.reconstructed.graded.toLocaleString()} reconstructed · {split.saved_pregame.graded.toLocaleString()}{" "}
             saved pregame
+            {pending && <span data-testid="coverage-pending"> · {pending}</span>}
           </p>
         </div>
         <Details label="Pick details" testId="pick-details" className="rounded-t-none border-x-0 border-b-0">
@@ -487,21 +521,11 @@ function PickRecord({ games }: { games: PreviewGame[] }) {
             pick was correct, against games where it missed.
           </p>
           <dl className="grid grid-cols-2 gap-4">
-            <LabelledRate
-              label="Correct-pick games"
-              validated={held.correctPick.validated}
-              eligible={held.correctPick.eligible}
-              testId="held-correct"
-            />
-            <LabelledRate
-              label="Missed-pick games"
-              validated={held.missedPick.validated}
-              eligible={held.missedPick.eligible}
-              testId="held-missed"
-            />
+            <LabelledRate label="Correct-pick games" counts={held.correct} testId="held-correct" />
+            <LabelledRate label="Missed-pick games" counts={held.incorrect} testId="held-missed" />
           </dl>
           <p className="text-xs text-muted-foreground" data-testid="picks-left-out">
-            Left out of pick accuracy: {picks.noPick.toLocaleString()} no-pick {picks.noPick === 1 ? "game" : "games"} ·{" "}
+            Left out of pick accuracy: {picks.no_pick.toLocaleString()} no-pick {picks.no_pick === 1 ? "game" : "games"} ·{" "}
             {picks.undecided.toLocaleString()} {picks.undecided === 1 ? "tie" : "ties"} ·{" "}
             {picks.unavailable.toLocaleString()} with pregame inputs unavailable.
           </p>
@@ -514,14 +538,15 @@ function PickRecord({ games }: { games: PreviewGame[] }) {
 const AREA_GRID = "sm:grid-cols-[minmax(13rem,1.2fr)_minmax(6rem,2fr)_auto]";
 
 function AreaComparison({
-  games,
+  summary,
   weeks,
   selected,
 }: {
-  games: PreviewGame[];
-  weeks: WeekSummary[];
+  summary: Summary;
+  weeks: SeasonWeek[];
   selected: string | null;
 }) {
+  const ranked = rankAreas(summary.areas);
   return (
     <section aria-labelledby="areas-heading" className="space-y-2">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3">
@@ -530,52 +555,57 @@ function AreaComparison({
         </h3>
         <p className="text-xs text-muted-foreground">Claims validated · lowest rate first</p>
       </div>
-      <ul className="overflow-hidden rounded-lg border border-border bg-card">
-        {rankAreas(games).map(({ area, counts }) => {
-          const isSelected = area === selected;
-          return (
-            <li key={area} className="border-b border-border last:border-b-0">
-              <Link
-                to={previewHref({ area: isSelected ? null : area })}
-                aria-expanded={isSelected}
-                data-testid={`area-row-${areaSlug(area)}`}
-                className={cn(
-                  AREA_GRID,
-                  "grid min-h-[44px] grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 px-4 py-2.5 hover:bg-muted/40 sm:py-3",
-                  isSelected && "bg-muted/40",
-                  LINK_FOCUS,
-                )}
-              >
-                <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-medium text-foreground">
-                  {area}
-                  {isSelected && (
-                    <span className="rounded-full border border-border px-1.5 text-[11px] font-normal text-muted-foreground">
-                      Selected
-                    </span>
+      {ranked.length === 0 ? (
+        <Notice title="No eligible claims yet." detail="No football area has a validation rate to show." />
+      ) : (
+        <ul className="overflow-hidden rounded-lg border border-border bg-card">
+          {ranked.map((counts) => {
+            const { area } = counts;
+            const isSelected = area === selected;
+            return (
+              <li key={area} className="border-b border-border last:border-b-0">
+                <Link
+                  to={previewHref({ area: isSelected ? null : area })}
+                  aria-expanded={isSelected}
+                  data-testid={`area-row-${areaSlug(area)}`}
+                  className={cn(
+                    AREA_GRID,
+                    "grid min-h-[44px] grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 px-4 py-2.5 hover:bg-muted/40 sm:py-3",
+                    isSelected && "bg-muted/40",
+                    LINK_FOCUS,
                   )}
-                </span>
-                <span className="flex items-center gap-2 tabular-nums sm:order-3">
-                  <span className="text-base font-semibold text-foreground sm:w-14 sm:text-right">
-                    {formatRate(counts.validated, counts.eligible)}
+                >
+                  <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-medium text-foreground">
+                    {area}
+                    {isSelected && (
+                      <span className="rounded-full border border-border px-1.5 text-[11px] font-normal text-muted-foreground">
+                        Selected
+                      </span>
+                    )}
                   </span>
-                  <span className="text-xs text-muted-foreground sm:w-20 sm:text-right">
-                    {counts.validated.toLocaleString()}/{counts.eligible.toLocaleString()}
+                  <span className="flex items-center gap-2 tabular-nums sm:order-3">
+                    <span className="text-base font-semibold text-foreground sm:w-14 sm:text-right">
+                      {formatFraction(counts.validation_rate)}
+                    </span>
+                    <span className="text-xs text-muted-foreground sm:w-20 sm:text-right">
+                      {counts.validated.toLocaleString()}/{counts.eligible.toLocaleString()}
+                    </span>
+                    <ChevronDown
+                      className={cn("h-4 w-4 text-muted-foreground transition-transform", isSelected && "rotate-180")}
+                      aria-hidden
+                    />
                   </span>
-                  <ChevronDown
-                    className={cn("h-4 w-4 text-muted-foreground transition-transform", isSelected && "rotate-180")}
-                    aria-hidden
-                  />
-                </span>
-                <span className="col-span-2 sm:order-2 sm:col-span-1">
-                  <RateBar validated={counts.validated} eligible={counts.eligible} />
-                </span>
-              </Link>
-              {isSelected && <AreaDetail area={area} counts={counts} games={games} weeks={weeks} />}
-            </li>
-          );
-        })}
-      </ul>
-      <SavedPregameNote count={savedPregameClaims(games)}>
+                  <span className="col-span-2 sm:order-2 sm:col-span-1">
+                    <RateBar rate={counts.validation_rate} />
+                  </span>
+                </Link>
+                {isSelected && <AreaDetail counts={counts} summary={summary} weeks={weeks} />}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <SavedPregameNote count={savedPregameEligible(summary)}>
         Select an area to see what happened. Rates are validated claims of eligible claims, ranked by rate only; a low
         rank alone does not establish statistical significance or call for a model change.
       </SavedPregameNote>
@@ -583,19 +613,10 @@ function AreaComparison({
   );
 }
 
-function AreaDetail({
-  area,
-  counts,
-  games,
-  weeks,
-}: {
-  area: string;
-  counts: ClaimCounts;
-  games: PreviewGame[];
-  weeks: WeekSummary[];
-}) {
+function AreaDetail({ counts, summary, weeks }: { counts: AreaCounts; summary: Summary; weeks: SeasonWeek[] }) {
+  const { area } = counts;
   const { lowest, gradedWeeks } = lowestWeekCount(weeks, area);
-  const share = (count: number) => `${formatRate(count, counts.eligible)} of eligible`;
+  const share = (count: number) => `${formatFraction(shareOf(count, counts.eligible))} of eligible`;
   return (
     <div
       role="region"
@@ -605,20 +626,20 @@ function AreaDetail({
     >
       <dl className="grid grid-cols-3 gap-3">
         <OutcomeCount grade="validated" count={counts.validated} share={share(counts.validated)} />
-        <OutcomeCount grade="not_validated" count={counts.missed} share={share(counts.missed)} />
-        <OutcomeCount grade="neutral_mixed" count={counts.neutralMixed} share={share(counts.neutralMixed)} />
+        <OutcomeCount grade="not_validated" count={counts.not_validated} share={share(counts.not_validated)} />
+        <OutcomeCount grade="neutral_mixed" count={counts.neutral_mixed} share={share(counts.neutral_mixed)} />
       </dl>
       <div className="space-y-0.5">
         <p className="text-sm text-foreground" data-testid="area-lowest-weeks">
           Lowest-rated area in {lowest} of {gradedWeeks} graded weeks.
         </p>
-        <SavedPregameNote count={savedPregameClaims(games, area)} />
+        <SavedPregameNote count={savedPregameEligible(summary, area)} />
       </div>
       <div className="space-y-1.5">
         <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{area} by week</h4>
         <ul className="overflow-hidden rounded-md border border-border bg-card">
           {areaByWeek(weeks, area).map((result) => (
-            <li key={result.week} className="border-b border-border last:border-b-0">
+            <li key={weekKey(weekRef(result.week))} className="border-b border-border last:border-b-0">
               <AreaWeekRow area={area} result={result} />
             </li>
           ))}
@@ -629,24 +650,25 @@ function AreaDetail({
 }
 
 function AreaWeekRow({ area, result }: { area: string; result: AreaWeekResult }) {
-  const { validated, eligible } = result.counts;
+  const week = weekRef(result.week);
+  const counts = result.counts && result.counts.eligible > 0 ? result.counts : null;
   const lowestNote = result.lowest ? "Lowest area this week" : null;
   return (
     <Link
-      to={previewHref({ week: result.week, area })}
-      data-testid={`area-week-${result.week}`}
+      to={previewHref({ week, area })}
+      data-testid={`area-week-${weekKey(week)}`}
       className={cn(
         "grid min-h-[44px] grid-cols-[minmax(0,1fr)_auto_1rem] items-center gap-x-3 gap-y-1.5 px-3 py-2 hover:bg-muted/40 sm:grid-cols-[4rem_minmax(0,1fr)_auto_1rem]",
         LINK_FOCUS,
       )}
     >
       <span className="flex flex-wrap items-baseline gap-x-2 text-sm font-medium text-foreground">
-        {result.label}
+        {week.label}
         {lowestNote && <span className="text-[11px] font-normal text-muted-foreground sm:hidden">{lowestNote}</span>}
       </span>
       <span className="order-last col-span-3 flex flex-col gap-1 sm:order-none sm:col-span-1">
-        {eligible > 0 ? (
-          <RateBar validated={validated} eligible={eligible} />
+        {counts ? (
+          <RateBar rate={counts.validation_rate} />
         ) : (
           <span className="text-xs text-muted-foreground">No eligible claims</span>
         )}
@@ -655,8 +677,8 @@ function AreaWeekRow({ area, result }: { area: string; result: AreaWeekResult })
         )}
       </span>
       <span className="text-sm">
-        {eligible > 0 ? (
-          <RateWithCounts validated={validated} eligible={eligible} />
+        {counts ? (
+          <RateWithCounts {...claimRate(counts)} />
         ) : (
           <span className="font-medium text-foreground" aria-label="No validation rate">
             —
@@ -671,7 +693,7 @@ function AreaWeekRow({ area, result }: { area: string; result: AreaWeekResult })
 const WEEK_GRID =
   "sm:grid-cols-[minmax(5rem,1fr)_4rem_4rem_minmax(10rem,1.5fr)_minmax(8rem,1fr)_1rem] items-center gap-x-4";
 
-function WeekList({ weeks }: { weeks: WeekSummary[] }) {
+function WeekList({ weeks }: { weeks: SeasonWeek[] }) {
   return (
     <section aria-labelledby="weeks-heading" className="space-y-2">
       <div>
@@ -696,7 +718,7 @@ function WeekList({ weeks }: { weeks: WeekSummary[] }) {
         </div>
         <ul>
           {weeks.map((week) => (
-            <WeekRow key={week.week} week={week} />
+            <WeekRow key={weekKey(weekRef(week))} week={week} />
           ))}
         </ul>
       </div>
@@ -719,20 +741,21 @@ function CoverageSource({ source, count }: { source: EvidenceSource; count: numb
   );
 }
 
-function DataDetails({ data }: { data: PreviewExport }) {
-  const split = splitBySource(data.games);
-  const tableName = data.source_table.split(".").pop();
+function DataDetails({ data }: { data: SeasonResponse }) {
+  const { summary } = data;
+  const split = summary.by_evidence;
+  const through = formatGameDate(data.through_date);
   return (
     <Details label="Data details" testId="data-details">
       <dl className="grid gap-3 sm:grid-cols-3">
-        <CoverageSource source="saved_pregame" count={split.savedPregame.finals} />
-        <CoverageSource source="reconstructed" count={split.reconstructed.finals} />
-        <CoverageSource source="unavailable" count={split.unavailable.finals} />
+        <CoverageSource source="saved_pregame" count={split.saved_pregame.games} />
+        <CoverageSource source="reconstructed" count={split.reconstructed.games} />
+        <CoverageSource source="unavailable" count={split.unavailable.games} />
       </dl>
       <ul className="list-disc space-y-1 pl-4 text-xs text-muted-foreground">
         <li>
-          This is a frozen development export, read-only. Reconstructed results were rebuilt after the games and are
-          not a live track record.
+          Read from the development API candidate, read-only. Reconstructed results were rebuilt after the games and
+          are not a live track record.
         </li>
         <li>
           Claim validation is validated claims divided by eligible claims. Neutral/mixed claims are eligible;
@@ -747,34 +770,37 @@ function DataDetails({ data }: { data: PreviewExport }) {
           apart below.
         </li>
         <li>
-          {split.unavailable.finals.toLocaleString()} final games had no usable inputs dated before game day and are
-          not graded.
+          {summary.unavailable.toLocaleString()} final games had no usable inputs dated before game day and are not
+          graded. Pending games are counted separately and are not part of any rate.
         </li>
       </ul>
-      <ResultsBySource games={data.games} />
+      <ResultsBySource summary={summary} />
       <p className="text-xs text-muted-foreground">
-        Frozen export of {tableName}, exported {formatGameDate(data.exported_at.slice(0, 10))}.
+        Figures as reported by the dev API{through ? `, through ${through}` : ""}.
       </p>
     </Details>
   );
 }
 
-function WeekValidation({ week }: { week: WeekSummary }) {
-  if (week.all.graded === 0) {
+function WeekValidation({ summary }: { summary: Summary }) {
+  if (summary.graded === 0) {
+    const pending = pendingText(summary);
     return (
       <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="font-medium text-foreground" aria-label="No validation rate">
           —
         </span>
-        <span className="text-xs text-muted-foreground">Pregame inputs unavailable</span>
+        <span className="text-xs text-muted-foreground">
+          {pending ?? (summary.unavailable > 0 ? "Pregame inputs unavailable" : "Nothing graded")}
+        </span>
       </span>
     );
   }
-  return <RateWithCounts validated={week.all.claims.validated} eligible={week.all.claims.eligible} />;
+  return <RateWithCounts {...claimRate(summary.claims)} />;
 }
 
-function WeekPicks({ week }: { week: WeekSummary }) {
-  const { correct, decided } = week.all.picks;
+function WeekPicks({ summary }: { summary: Summary }) {
+  const { correct, decided, accuracy } = summary.picks;
   if (decided === 0) {
     return (
       <span className="font-medium text-foreground" aria-label="No decided picks">
@@ -782,41 +808,50 @@ function WeekPicks({ week }: { week: WeekSummary }) {
       </span>
     );
   }
-  return <RateWithCounts validated={correct} eligible={decided} />;
+  return <RateWithCounts rate={accuracy} numerator={correct} denominator={decided} />;
 }
 
 function MobileLabel({ children }: { children: ReactNode }) {
   return <span className="mr-1 text-xs text-muted-foreground sm:hidden">{children}</span>;
 }
 
-function WeekRow({ week }: { week: WeekSummary }) {
+function WeekRow({ week }: { week: SeasonWeek }) {
+  const ref = weekRef(week);
+  const key = weekKey(ref);
+  const { summary } = week;
+  const pending = pendingText(summary);
   return (
     <li className="border-b border-border last:border-b-0">
       <Link
-        to={previewHref({ week: week.week })}
-        data-testid={`week-row-${week.week}`}
+        to={previewHref({ week: ref })}
+        data-testid={`week-row-${key}`}
         className={cn(
           WEEK_GRID,
           "relative flex flex-wrap gap-y-1 px-4 py-3 pr-9 hover:bg-muted/40 sm:grid sm:pr-4",
           LINK_FOCUS,
         )}
       >
-        <span className="w-full text-sm font-medium text-foreground sm:w-auto">{week.label}</span>
+        <span className="flex w-full flex-col text-sm font-medium text-foreground sm:w-auto">
+          {ref.label}
+          {pending && summary.graded > 0 && (
+            <span className="text-[11px] font-normal text-muted-foreground">{pending}</span>
+          )}
+        </span>
         <span className="text-sm tabular-nums text-foreground sm:text-right">
           <MobileLabel>Finals</MobileLabel>
-          {week.all.finals}
+          {summary.finals}
         </span>
         <span className="text-sm tabular-nums text-foreground sm:text-right">
           <MobileLabel>Graded</MobileLabel>
-          {week.all.graded}
+          {summary.graded}
         </span>
-        <span className="w-full text-sm sm:w-auto" data-testid={`week-validation-${week.week}`}>
+        <span className="w-full text-sm sm:w-auto" data-testid={`week-validation-${key}`}>
           <MobileLabel>Claims</MobileLabel>
-          <WeekValidation week={week} />
+          <WeekValidation summary={summary} />
         </span>
-        <span className="w-full text-sm sm:w-auto" data-testid={`week-picks-${week.week}`}>
+        <span className="w-full text-sm sm:w-auto" data-testid={`week-picks-${key}`}>
           <MobileLabel>Picks</MobileLabel>
-          <WeekPicks week={week} />
+          <WeekPicks summary={summary} />
         </span>
         <ChevronRight
           className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground sm:static sm:translate-y-0"
@@ -829,10 +864,33 @@ function WeekRow({ week }: { week: WeekSummary }) {
 
 // ---------- 2. Week detail ----------
 
-function WeekDetail({ week, area }: { week: WeekSummary; area: string | null }) {
-  const { all } = week;
-  const nothingGraded = all.graded === 0;
-  const areaCounts = area ? summarizeArea(week.games, area) : null;
+function WeekScope({ week, area }: { week: WeekRef; area: string | null }) {
+  const query = useWeekDetail(week);
+  return (
+    <>
+      <Breadcrumb week={week} area={area} />
+      {query.isLoading ? (
+        <Notice title={`Loading ${week.label}…`} />
+      ) : query.error || !query.data ? (
+        <LoadError
+          error={query.error}
+          subject={week.label}
+          notFound={{ title: "Week not found.", detail: "Return to the season to choose a week." }}
+          onRetry={() => void query.refetch()}
+          retrying={query.isFetching}
+        />
+      ) : (
+        <WeekDetail data={query.data} week={week} area={area} />
+      )}
+    </>
+  );
+}
+
+function WeekDetail({ data, week, area }: { data: WeekResponse; week: WeekRef; area: string | null }) {
+  const { summary, games } = data;
+  const nothingGraded = summary.graded === 0;
+  const areaCounts = area ? findArea(summary.areas, area) : null;
+  const pending = pendingText(summary);
   return (
     <div className="space-y-6">
       <Card>
@@ -841,40 +899,49 @@ function WeekDetail({ week, area }: { week: WeekSummary; area: string | null }) 
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid grid-cols-2 gap-5 sm:grid-cols-4">
-            <Figure label="Finals" value={String(all.finals)} />
-            <Figure label="Games graded" value={String(all.graded)} detail={`${formatRate(all.graded, all.finals)} of finals`} />
+            <Figure label="Finals" value={String(summary.finals)} />
+            <Figure
+              label="Games graded"
+              value={String(summary.graded)}
+              detail={`${formatFraction(shareOf(summary.graded, summary.finals))} of finals`}
+            />
             <div data-testid="week-overall">
               <Figure
                 label="Overall claim validation"
-                value={formatRate(all.claims.validated, all.claims.eligible)}
+                value={formatFraction(summary.claims.validation_rate)}
                 detail={
                   nothingGraded
                     ? "Nothing to grade"
-                    : `${all.claims.validated.toLocaleString()} of ${all.claims.eligible.toLocaleString()} eligible claims · all areas`
+                    : `${summary.claims.validated.toLocaleString()} of ${summary.claims.eligible.toLocaleString()} eligible claims · all areas`
                 }
               />
             </div>
             <Figure
               label="Winner-pick accuracy"
-              value={formatRate(all.picks.correct, all.picks.decided)}
-              detail={`${all.picks.correct} correct of ${all.picks.decided} decided picks`}
+              value={formatFraction(summary.picks.accuracy)}
+              detail={`${summary.picks.correct} correct of ${summary.picks.decided} decided picks`}
             />
           </div>
-          <SavedPregameNote count={savedPregameClaims(week.games)} />
-          {area && areaCounts && (
+          {pending && (
+            <p className="text-xs text-muted-foreground" data-testid="week-pending">
+              {pending}. Pending games are not counted as graded, unavailable or decided.
+            </p>
+          )}
+          <SavedPregameNote count={savedPregameEligible(summary)} />
+          {area && (
             <div className="space-y-2 border-t border-border pt-4" data-testid="week-area">
               <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
                 <Figure
                   label={`${area} claim validation`}
-                  value={formatRate(areaCounts.validated, areaCounts.eligible)}
+                  value={formatFraction(areaCounts?.validation_rate)}
                   detail={
-                    areaCounts.eligible > 0
+                    areaCounts && areaCounts.eligible > 0
                       ? `${areaCounts.validated.toLocaleString()} of ${areaCounts.eligible.toLocaleString()} eligible claims · this area only`
                       : "No eligible claims"
                   }
                 />
                 <Link
-                  to={previewHref({ week: week.week })}
+                  to={previewHref({ week })}
                   className={cn(
                     "inline-flex min-h-[44px] items-center rounded-sm text-sm text-muted-foreground underline decoration-border underline-offset-4 hover:text-foreground hover:decoration-primary",
                     LINK_FOCUS,
@@ -883,19 +950,19 @@ function WeekDetail({ week, area }: { week: WeekSummary; area: string | null }) 
                   Show all areas
                 </Link>
               </div>
-              <SavedPregameNote count={savedPregameClaims(week.games, area)} />
+              <SavedPregameNote count={savedPregameEligible(summary, area)} />
             </div>
           )}
         </CardContent>
       </Card>
 
-      {nothingGraded && (
+      {summary.finals > 0 && summary.unavailable === summary.finals && (
         <Card data-testid="week-unavailable">
           <CardContent className="space-y-2 p-6">
             <EvidenceLabel source="unavailable" />
             <p className="text-sm text-muted-foreground">
-              None of this week's {all.finals} final games had usable inputs dated before game day, so GameLens has no
-              pregame analysis to grade. The games are listed below with their final scores.
+              None of this week's {summary.finals} final games had usable inputs dated before game day, so GameLens has
+              no pregame analysis to grade. The games are listed below with their final scores.
             </p>
           </CardContent>
         </Card>
@@ -907,27 +974,31 @@ function WeekDetail({ week, area }: { week: WeekSummary; area: string | null }) 
             Matchups
           </h3>
           <p className="text-xs text-muted-foreground">
-            Every final this week. Pick result and claim validation are separate measures.
+            Every game this week. Pick result and claim validation are separate measures.
             {area && ` Each game shows its all-areas result and its ${area} result.`}
           </p>
         </div>
-        <div className="overflow-hidden rounded-lg border border-border bg-card">
-          <div
-            className={cn(GAME_GRID, "hidden border-b border-border px-4 py-2 text-xs font-medium text-muted-foreground md:grid")}
-            aria-hidden
-          >
-            <span>Final score</span>
-            <span>Evidence</span>
-            <span>Winner pick</span>
-            <span>Claims validated</span>
-            <span />
+        {games.length === 0 ? (
+          <Notice title="No games reported for this week." />
+        ) : (
+          <div className="overflow-hidden rounded-lg border border-border bg-card">
+            <div
+              className={cn(GAME_GRID, "hidden border-b border-border px-4 py-2 text-xs font-medium text-muted-foreground md:grid")}
+              aria-hidden
+            >
+              <span>Score</span>
+              <span>Evidence</span>
+              <span>Winner pick</span>
+              <span>Claims validated</span>
+              <span />
+            </div>
+            <ul>
+              {games.map((game) => (
+                <GameRow key={game.game_id} game={game} area={area} />
+              ))}
+            </ul>
           </div>
-          <ul>
-            {week.games.map((game) => (
-              <GameRow key={game.game_id} game={game} area={area} />
-            ))}
-          </ul>
-        </div>
+        )}
       </section>
     </div>
   );
@@ -936,39 +1007,41 @@ function WeekDetail({ week, area }: { week: WeekSummary; area: string | null }) 
 const GAME_GRID =
   "md:grid-cols-[minmax(11rem,1.4fr)_minmax(12rem,1.2fr)_minmax(10rem,1fr)_minmax(10rem,1.2fr)_1rem] items-center gap-x-4";
 
-function ScoreLine({ game }: { game: PreviewGame }) {
-  const { away_score: away, home_score: home } = game;
-  const hasScore = away !== null && home !== null;
-  const awayWon = hasScore && away > home;
-  const homeWon = hasScore && home > away;
+function isPending(game: ReportGame): boolean {
+  return game.report_status === "pending_final" || game.report_status === "pending_grading";
+}
+
+function ScoreLine({ game }: { game: ReportGame }) {
+  const { away_score: away, home_score: home, actual_winner: winner } = game;
   return (
-    <span className="tabular-nums text-foreground">
-      <span className={cn(awayWon && "font-semibold")}>
+    <span className={cn("tabular-nums", isPending(game) ? "text-muted-foreground" : "text-foreground")}>
+      <span className={cn(winner === game.away_team && "font-semibold")}>
         {game.away_team} {away ?? "—"}
       </span>
       <span className="mx-1.5 text-muted-foreground">at</span>
-      <span className={cn(homeWon && "font-semibold")}>
+      <span className={cn(winner === game.home_team && "font-semibold")}>
         {game.home_team} {home ?? "—"}
       </span>
-      {game.status === "Final/OT" && <span className="ml-1.5 text-xs text-muted-foreground">OT</span>}
+      {game.game_status === "Final/OT" && <span className="ml-1.5 text-xs text-muted-foreground">OT</span>}
     </span>
   );
 }
 
-function CountsWithRate({ validated, eligible }: { validated: number; eligible: number }) {
-  if (eligible === 0) return <span className="text-xs text-muted-foreground">No eligible claims</span>;
+function CountsWithRate({ counts }: { counts: ClaimCounts | null }) {
+  if (!counts || counts.eligible === 0) return <span className="text-xs text-muted-foreground">No eligible claims</span>;
   return (
     <span className="tabular-nums">
       <span className="font-medium text-foreground">
-        {validated}/{eligible}
+        {counts.validated}/{counts.eligible}
       </span>{" "}
-      <span className="text-xs text-muted-foreground">{formatRate(validated, eligible)}</span>
+      <span className="text-xs text-muted-foreground">{formatFraction(counts.validation_rate)}</span>
     </span>
   );
 }
 
 /** A game's all-areas result and, when an area is in view, that area's result, each labelled. */
-function ClaimsCell({ game, area }: { game: PreviewGame; area: string | null }) {
+function ClaimsCell({ game, area }: { game: ReportGame; area: string | null }) {
+  if (isPending(game)) return <PendingLabel status={game.report_status} />;
   if (!game.graded) {
     return (
       <span className="text-sm text-muted-foreground" aria-label="No claims graded">
@@ -976,39 +1049,38 @@ function ClaimsCell({ game, area }: { game: PreviewGame; area: string | null }) 
       </span>
     );
   }
-  const overall = countClaims(game.claims);
   if (!area) {
     return (
       <span className="text-sm">
-        <CountsWithRate validated={overall.validated} eligible={overall.eligible} />
+        <CountsWithRate counts={game.claim_counts} />
       </span>
     );
   }
-  const inArea = summarizeArea([game], area);
   return (
     <span className="flex flex-col gap-1 text-sm">
       <span data-testid="game-overall-result">
         <span className="block text-[11px] text-muted-foreground">All areas</span>
-        <CountsWithRate validated={overall.validated} eligible={overall.eligible} />
+        <CountsWithRate counts={game.claim_counts} />
       </span>
       <span data-testid="game-area-result">
         <span className="block text-[11px] text-muted-foreground">{area}</span>
-        <CountsWithRate validated={inArea.validated} eligible={inArea.eligible} />
+        <CountsWithRate counts={findArea(game.areas, area)} />
       </span>
     </span>
   );
 }
 
-function GameRow({ game, area }: { game: PreviewGame; area: string | null }) {
+function GameRow({ game, area }: { game: ReportGame; area: string | null }) {
   return (
     <li className="border-b border-border last:border-b-0">
       <Link
         to={previewHref({ gameId: game.game_id, area })}
         data-testid={`game-row-${game.game_id}`}
+        data-report-status={game.report_status}
         className={cn(
           GAME_GRID,
           "relative grid grid-cols-2 gap-y-2 px-4 py-3 pr-9 hover:bg-muted/40 md:pr-4",
-          game.evidence_source === "saved_pregame" && "bg-primary/5",
+          game.evidence_source === "saved_pregame" && !isPending(game) && "bg-primary/5",
           LINK_FOCUS,
         )}
       >
@@ -1040,23 +1112,75 @@ function GameRow({ game, area }: { game: PreviewGame; area: string | null }) {
 
 // ---------- 3. Game detail ----------
 
-function resultSentence(game: PreviewGame): string {
-  const { away_score: away, home_score: home } = game;
-  if (away === null || home === null) return "Final score unavailable";
-  if (away === home) return `Tied ${away}–${home}`;
-  const awayWon = away > home;
-  const winner = teamName(awayWon ? game.away_team : game.home_team);
-  return `${winner} won ${Math.max(away, home)}–${Math.min(away, home)}`;
+function GameScope({ gameId, area }: { gameId: string; area: string | null }) {
+  const query = useGameDetail(gameId);
+  if (query.isLoading) return <Notice title="Loading game…" />;
+  if (query.error || !query.data) {
+    return (
+      <LoadError
+        error={query.error}
+        subject="this game"
+        notFound={{ title: "Game not found.", detail: "Return to the season and choose a week to see its games." }}
+        onRetry={() => void query.refetch()}
+        retrying={query.isFetching}
+      />
+    );
+  }
+  const { game } = query.data;
+  return (
+    <>
+      <Breadcrumb week={weekRef(game)} game={game} area={area} />
+      <GameDetail game={game} area={area} />
+    </>
+  );
 }
 
-function GameDetail({ game, area }: { game: PreviewGame; area: string | null }) {
-  const counts = countClaims(game.claims);
-  const outcome = pickOutcome(game);
-  const inputsUnavailable = game.evidence_source === "unavailable";
+/** The result as the server recorded it; the winner is never worked out from the score here. */
+function resultSentence(game: ReportGame): string {
+  const { away_score: away, home_score: home } = game;
+  if (!game.is_final) return "Not final yet";
+  if (away === null || home === null) return "Final score unavailable";
+  if (game.actual_winner) {
+    return `${teamName(game.actual_winner)} won ${Math.max(away, home)}–${Math.min(away, home)}`;
+  }
+  return away === home ? `Tied ${away}–${home}` : `Final ${away}–${home}`;
+}
+
+function CaptureDetails({ capture }: { capture: GameCapture }) {
+  const captured = formatCaptureTime(capture.captured_at);
+  const kickoff = formatCaptureTime(capture.scheduled_kickoff);
+  const versions = [
+    ...(capture.model_version ? [`Model ${capture.model_version}`] : []),
+    ...(capture.ruleset_version ? [`Ruleset ${capture.ruleset_version}`] : []),
+  ];
+  return (
+    <dl
+      className="grid gap-x-6 gap-y-2 rounded-lg border border-border bg-card px-4 py-3 text-sm sm:grid-cols-2"
+      data-testid="capture"
+    >
+      <div>
+        <dt className="text-xs text-muted-foreground">Saved by GameLens (Eastern time)</dt>
+        <dd className="tabular-nums text-foreground">{captured ?? "Capture time not stored"}</dd>
+      </div>
+      <div>
+        <dt className="text-xs text-muted-foreground">Scheduled kickoff (Eastern time)</dt>
+        <dd className="tabular-nums text-foreground">{kickoff ?? "Not stored"}</dd>
+      </div>
+      {versions.length > 0 && <div className="text-xs text-muted-foreground sm:col-span-2">{versions.join(" · ")}</div>}
+    </dl>
+  );
+}
+
+function GameDetail({ game, area }: { game: ReportGameDetail; area: string | null }) {
+  const counts = game.claim_counts;
+  const outcome = game.pick_outcome;
+  const inputsUnavailable = game.evidence_source === "unavailable" || game.report_status === "unavailable";
+  const pending = PENDING[game.report_status];
+  const date = formatGameDate(game.game_date);
   return (
     <div className="space-y-6">
       <Link
-        to={previewHref({ week: game.week, area })}
+        to={previewHref({ week: weekRef(game), area })}
         className={cn(
           "inline-flex min-h-[44px] items-center gap-1 rounded-sm text-sm text-muted-foreground hover:text-foreground",
           LINK_FOCUS,
@@ -1070,11 +1194,11 @@ function GameDetail({ game, area }: { game: PreviewGame; area: string | null }) 
         <h3 className="text-xl font-semibold tracking-tight text-foreground">
           {teamName(game.away_team)} at {teamName(game.home_team)}
         </h3>
-        <p className="text-sm text-foreground" data-testid="game-result">
+        <p className={cn("text-sm", pending ? "text-muted-foreground" : "text-foreground")} data-testid="game-result">
           {resultSentence(game)}
           <span className="text-muted-foreground">
-            {" "}
-            · {game.status} · {formatGameDate(game.game_date)}
+            {game.game_status && ` · ${game.game_status}`}
+            {date && ` · ${date}`}
           </span>
         </p>
         <div className="flex flex-wrap items-center gap-2">
@@ -1083,6 +1207,8 @@ function GameDetail({ game, area }: { game: PreviewGame; area: string | null }) 
         </div>
       </header>
 
+      {game.capture && <CaptureDetails capture={game.capture} />}
+
       {inputsUnavailable ? (
         <Notice
           title="Pregame inputs unavailable."
@@ -1090,6 +1216,16 @@ function GameDetail({ game, area }: { game: PreviewGame; area: string | null }) 
         />
       ) : (
         <>
+          {pending && (
+            <Card data-testid="game-pending">
+              <CardContent className="space-y-1 p-6 text-muted-foreground">
+                <PendingLabel status={game.report_status} />
+                <p className="text-sm">
+                  {pending.meaning} Nothing here is counted as validated, missed, unavailable or decided yet.
+                </p>
+              </CardContent>
+            </Card>
+          )}
           <div className="grid gap-4 md:grid-cols-2">
             <Card data-testid="pick-card">
               <CardHeader className="pb-3">
@@ -1097,9 +1233,9 @@ function GameDetail({ game, area }: { game: PreviewGame; area: string | null }) 
               </CardHeader>
               <CardContent className="space-y-3">
                 <div className="text-lg font-semibold text-foreground">
-                  {game.picked_team ? `Picked ${teamName(game.picked_team)}` : "No pick"}
+                  {game.picked_team ? `Picked ${teamName(game.picked_team)}` : PICK[outcome]?.label ?? "Not available"}
                 </div>
-                {outcome !== "no_pick" && <PickLabel game={game} showTeam={false} />}
+                {game.picked_team && <PickLabel game={game} showTeam={false} />}
                 {outcome === "no_pick" && (
                   <p className="text-xs text-muted-foreground">
                     GameLens explicitly made no pick. This game adds nothing to pick accuracy.
@@ -1121,30 +1257,32 @@ function GameDetail({ game, area }: { game: PreviewGame; area: string | null }) 
               </CardContent>
             </Card>
 
-            <AreaResults game={game} selected={area} />
+            {game.graded && <AreaResults game={game} selected={area} />}
           </div>
 
-          <Card data-testid="claims-card">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base">Claim outcomes, all areas</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <div className="text-lg font-semibold text-foreground">
-                {counts.validated} of {counts.eligible} claims validated{" "}
-                <span className="text-sm font-normal text-muted-foreground">
-                  ({formatRate(counts.validated, counts.eligible)})
-                </span>
-              </div>
-              <dl className="grid grid-cols-2 gap-3 border-t border-border pt-3 text-sm sm:grid-cols-4">
-                <OutcomeCount grade="validated" count={counts.validated} />
-                <OutcomeCount grade="not_validated" count={counts.missed} />
-                <OutcomeCount grade="neutral_mixed" count={counts.neutralMixed} />
-                <OutcomeCount grade="unavailable" count={counts.unavailable} />
-              </dl>
-            </CardContent>
-          </Card>
+          {game.graded && (
+            <Card data-testid="claims-card">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base">Claim outcomes, all areas</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="text-lg font-semibold text-foreground">
+                  {counts.validated} of {counts.eligible} claims validated{" "}
+                  <span className="text-sm font-normal text-muted-foreground">
+                    ({formatFraction(counts.validation_rate)})
+                  </span>
+                </div>
+                <dl className="grid grid-cols-2 gap-3 border-t border-border pt-3 text-sm sm:grid-cols-4">
+                  <OutcomeCount grade="validated" count={counts.validated} />
+                  <OutcomeCount grade="not_validated" count={counts.not_validated} />
+                  <OutcomeCount grade="neutral_mixed" count={counts.neutral_mixed} />
+                  <OutcomeCount grade="unavailable" count={counts.unavailable} />
+                </dl>
+              </CardContent>
+            </Card>
+          )}
 
-          <ClaimList game={game} />
+          {game.claims.length > 0 && <ClaimList game={game} />}
         </>
       )}
     </div>
@@ -1182,7 +1320,7 @@ function OutcomeCount({ grade, count, share }: { grade: ClaimGrade; count: numbe
   );
 }
 
-function AreaResults({ game, selected }: { game: PreviewGame; selected: string | null }) {
+function AreaResults({ game, selected }: { game: ReportGame; selected: string | null }) {
   return (
     <Card>
       <CardHeader className="pb-3">
@@ -1191,7 +1329,7 @@ function AreaResults({ game, selected }: { game: PreviewGame; selected: string |
       </CardHeader>
       <CardContent>
         <ul className="space-y-3">
-          {areaBreakdown(game).map(({ area, validated, eligible }) => (
+          {orderAreas(game.areas).map(({ area, validated, eligible, validation_rate }) => (
             <li key={area} data-testid={`area-${area}`} className="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1">
               <span className="flex flex-wrap items-center gap-x-2 text-sm text-foreground">
                 <span className={cn(area === selected && "font-semibold")}>{area}</span>
@@ -1203,10 +1341,10 @@ function AreaResults({ game, selected }: { game: PreviewGame; selected: string |
               </span>
               <span className="text-sm font-medium tabular-nums text-foreground">
                 {validated}/{eligible}{" "}
-                <span className="text-xs font-normal text-muted-foreground">{formatRate(validated, eligible)}</span>
+                <span className="text-xs font-normal text-muted-foreground">{formatFraction(validation_rate)}</span>
               </span>
               <span className="col-span-2">
-                <RateBar validated={validated} eligible={eligible} />
+                <RateBar rate={validation_rate} />
               </span>
             </li>
           ))}
@@ -1216,14 +1354,15 @@ function AreaResults({ game, selected }: { game: PreviewGame; selected: string |
   );
 }
 
-function groupClaimsByArea(game: PreviewGame): Array<{ area: string; claims: PreviewClaim[] }> {
-  return areaBreakdown(game).map(({ area }) => ({
-    area,
-    claims: game.claims.filter((claim) => claim.core_area === area),
-  }));
+/** The game's stored claims grouped under their area, areas in the game's own order. */
+function groupClaimsByArea(game: ReportGameDetail): Array<{ area: string; claims: GameClaim[] }> {
+  const names = [...new Set([...orderAreas(game.areas).map(({ area }) => area), ...game.claims.map((c) => c.core_area)])];
+  return names
+    .map((area) => ({ area, claims: game.claims.filter((claim) => claim.core_area === area) }))
+    .filter(({ claims }) => claims.length > 0);
 }
 
-function ClaimList({ game }: { game: PreviewGame }) {
+function ClaimList({ game }: { game: ReportGameDetail }) {
   return (
     <Details label={`View supporting claims (${game.claims.length})`} testId="supporting-claims">
       {groupClaimsByArea(game).map(({ area, claims }) => (

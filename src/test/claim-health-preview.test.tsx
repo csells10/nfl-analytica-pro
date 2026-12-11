@@ -3,51 +3,256 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import rawExport from "@/data/claim-health-games-2026.json";
 import {
-  areaBreakdown,
-  areaByWeek,
   areaFromSlug,
-  claimsByPickOutcome,
-  countClaims,
-  findGame,
-  formatRate,
-  lowestWeekCount,
-  parsePreviewExport,
+  formatCaptureTime,
+  formatFraction,
   previewHref,
   rankAreas,
-  rate,
-  reconcileExport,
-  savedPregameClaims,
-  splitBySource,
-  summarizeArea,
-  summarizeGames,
-  summarizeWeeks,
-  type PreviewExport,
+  weekFromParams,
 } from "@/lib/claim-health-preview";
+import {
+  CLAIM_HEALTH_DEV_ORIGIN,
+  isSeasonResponse,
+  type AreaCounts,
+  type BasicSummary,
+  type ClaimCounts,
+  type ClaimGrade,
+  type GameClaim,
+  type PickCounts,
+  type ReportGame,
+  type ReportGameDetail,
+  type SeasonWeek,
+  type Summary,
+} from "@/lib/claim-health-season-api";
 
-const mocks = vi.hoisted(() => ({ isAdmin: true }));
+const mocks = vi.hoisted(() => ({ isAdmin: true, token: "test-token" as string | null }));
 vi.mock("@/lib/admin-api", () => ({
   useMe: () => ({ data: { is_admin: mocks.isAdmin }, isLoading: false }),
 }));
-
-vi.mock("@/lib/firebase", () => ({ getAuthToken: vi.fn(async () => null), firebaseAuth: {} }));
+vi.mock("@/lib/firebase", () => ({ getAuthToken: vi.fn(async () => mocks.token), firebaseAuth: {} }));
 
 import HistoricalPreview from "@/components/admin/HistoricalPreview";
 
-const data = parsePreviewExport(rawExport as unknown) as PreviewExport;
-const PIT_CLE = "20261001_PIT@CLE";
-const CAR_TB = "20261130_CAR@TB";
+// ---------- Mocked dev API responses (recorded acceptance cases) ----------
+
+const AREAS = ["Scoring Efficiency", "Offensive Output", "Defensive Control", "Disruption and Turnovers"];
 const DISRUPTION = "Disruption and Turnovers";
-const DISRUPTION_ROW = "area-row-disruption-and-turnovers";
+const DAL_SEA = "20261207_DAL@SEA";
+const MIN_NE = "20261210_MIN@NE";
+const PENDING_GAME = "20261213_KC@DEN";
+
+function claims(validated: number, missed: number, neutral: number, unavailable = 0): ClaimCounts {
+  const eligible = validated + missed + neutral;
+  return {
+    total: eligible + unavailable,
+    eligible,
+    validated,
+    not_validated: missed,
+    neutral_mixed: neutral,
+    unavailable,
+    validation_rate: eligible > 0 ? validated / eligible : null,
+  };
+}
+
+function area(name: string, validated: number, missed: number, neutral: number): AreaCounts {
+  return { area: name, ...claims(validated, missed, neutral) };
+}
+
+function picks(correct: number, incorrect: number, noPick = 0, unavailable = 0, undecided = 0): PickCounts {
+  const decided = correct + incorrect;
+  return {
+    correct,
+    incorrect,
+    no_pick: noPick,
+    undecided,
+    unavailable,
+    decided,
+    accuracy: decided > 0 ? correct / decided : null,
+  };
+}
+
+const NO_CLAIMS = claims(0, 0, 0);
+const EMPTY: BasicSummary = {
+  games: 0, finals: 0, graded: 0, pending_final: 0, pending_grading: 0, unavailable: 0,
+  claims: NO_CLAIMS, picks: picks(0, 0), areas: [],
+};
+
+function summary(basic: BasicSummary, extra: Partial<Pick<Summary, "by_evidence" | "claims_by_pick">> = {}): Summary {
+  return {
+    ...basic,
+    areas: basic.areas ?? [],
+    by_evidence: { saved_pregame: EMPTY, reconstructed: basic, unavailable: EMPTY },
+    claims_by_pick: { correct: NO_CLAIMS, incorrect: NO_CLAIMS },
+    ...extra,
+  };
+}
+
+const SEASON_AREAS = [
+  area(AREAS[0], 900, 380, 180),
+  area(AREAS[1], 820, 450, 190),
+  area(AREAS[2], 760, 430, 160),
+  area(AREAS[3], 440, 410, 253),
+];
+
+const SAVED: BasicSummary = {
+  games: 2, finals: 2, graded: 2, pending_final: 0, pending_grading: 0, unavailable: 0,
+  claims: claims(15, 30, 12), picks: picks(0, 0, 2),
+  areas: [area(DISRUPTION, 1, 9, 4)],
+};
+const RECONSTRUCTED: BasicSummary = {
+  games: 176, finals: 176, graded: 176, pending_final: 0, pending_grading: 0, unavailable: 0,
+  claims: claims(2905, 1640, 771), picks: picks(76, 47, 52, 0, 1),
+};
+const UNAVAILABLE: BasicSummary = {
+  ...EMPTY, games: 16, finals: 16, unavailable: 16, picks: picks(0, 0, 0, 16),
+};
+
+const SEASON_SUMMARY = summary(
+  {
+    games: 196, finals: 194, graded: 178, pending_final: 2, pending_grading: 0, unavailable: 16,
+    claims: claims(2920, 1670, 783), // 5,373 claims
+    picks: picks(76, 47, 54, 16, 1), // 123 decided, 61.8%
+    areas: SEASON_AREAS,
+  },
+  {
+    by_evidence: { saved_pregame: SAVED, reconstructed: RECONSTRUCTED, unavailable: UNAVAILABLE },
+    claims_by_pick: { correct: claims(1460, 600, 280), incorrect: claims(520, 620, 270) },
+  },
+);
+
+const WEEK_1 = summary({ ...UNAVAILABLE });
+const WEEK_13 = summary({
+  games: 2, finals: 2, graded: 2, pending_final: 0, pending_grading: 0, unavailable: 0,
+  claims: claims(24, 31, 9), picks: picks(1, 1),
+  areas: [area(AREAS[0], 10, 4, 2), area(AREAS[1], 8, 6, 2), area(AREAS[2], 4, 10, 2), area(DISRUPTION, 2, 11, 3)],
+});
+const WEEK_14 = summary(
+  {
+    games: 2, finals: 1, graded: 1, pending_final: 1, pending_grading: 0, unavailable: 0,
+    claims: claims(4, 19, 9), picks: picks(0, 0, 1),
+    areas: [area(AREAS[0], 2, 4, 2), area(AREAS[1], 1, 5, 2), area(AREAS[2], 1, 5, 2), area(DISRUPTION, 0, 5, 3)],
+  },
+  { by_evidence: { saved_pregame: { ...EMPTY, games: 1, finals: 1, graded: 1, claims: claims(4, 19, 9), picks: picks(0, 0, 1) }, reconstructed: EMPTY, unavailable: EMPTY } },
+);
+
+const WEEKS: SeasonWeek[] = [
+  { season_phase: "regular", week_label: "Week 1", summary: WEEK_1 },
+  { season_phase: "regular", week_label: "Week 13", summary: WEEK_13 },
+  { season_phase: "regular", week_label: "Week 14", summary: WEEK_14 },
+];
+
+function game(over: Partial<ReportGame> & Pick<ReportGame, "game_id" | "away_team" | "home_team" | "week_label">): ReportGame {
+  return {
+    season_phase: "regular", game_date: null, game_status: "Final", is_final: true,
+    away_score: null, home_score: null, actual_winner: null, graded: true, report_status: "graded",
+    evidence_source: "reconstructed", pick_status: "pick", pick_outcome: "correct", picked_team: null,
+    profile_type: null, profile_strength_label: null, outcome_confidence_label: null,
+    claim_counts: NO_CLAIMS, areas: [],
+    ...over,
+  };
+}
+
+const DAL_SEA_GAME = game({
+  game_id: DAL_SEA, away_team: "DAL", home_team: "SEA", week_label: "Week 13", game_date: "2026-12-07",
+  away_score: 17, home_score: 27, actual_winner: "SEA", pick_outcome: "incorrect", picked_team: "DAL",
+  profile_strength_label: "Clear Lean", outcome_confidence_label: "Medium",
+  claim_counts: claims(6, 23, 3),
+  areas: [area(AREAS[0], 3, 4, 1), area(AREAS[1], 2, 5, 1), area(AREAS[2], 1, 6, 1), area(DISRUPTION, 0, 8, 0)],
+});
+
+const MIN_NE_GAME = game({
+  game_id: MIN_NE, away_team: "MIN", home_team: "NE", week_label: "Week 14", game_date: "2026-12-10",
+  away_score: 20, home_score: 23, actual_winner: "NE", evidence_source: "saved_pregame",
+  pick_status: "no_pick", pick_outcome: "no_pick",
+  claim_counts: claims(4, 19, 9),
+  areas: WEEK_14.areas,
+});
+
+const PENDING = game({
+  game_id: PENDING_GAME, away_team: "KC", home_team: "DEN", week_label: "Week 14", game_date: "2026-12-13",
+  game_status: "Scheduled", is_final: false, graded: false, report_status: "pending_final",
+  evidence_source: "saved_pregame", pick_status: "pick", pick_outcome: "pending", picked_team: "KC",
+});
+
+function claimRows(counts: ClaimCounts, prefix: string): GameClaim[] {
+  const grades: ClaimGrade[] = [
+    ...Array<ClaimGrade>(counts.validated).fill("validated"),
+    ...Array<ClaimGrade>(counts.not_validated).fill("not_validated"),
+    ...Array<ClaimGrade>(counts.neutral_mixed).fill("neutral_mixed"),
+  ];
+  return grades.map((grade, i) => ({
+    claim_id: `${prefix}-${i}`,
+    core_area: AREAS[i % AREAS.length],
+    claim_text: `${prefix} claim ${i}`,
+    grade,
+  }));
+}
+
+const GAMES: Record<string, ReportGameDetail> = {
+  [DAL_SEA]: { ...DAL_SEA_GAME, capture: null, claims: claimRows(DAL_SEA_GAME.claim_counts, "DAL-SEA") },
+  [MIN_NE]: {
+    ...MIN_NE_GAME,
+    capture: {
+      capture_id: "cap-1", model_version: "m-1", ruleset_version: "r-1", payload_sha256: "abc",
+      captured_at: "2026-12-11T00:31:36.597631+00:00", scheduled_kickoff: "2026-12-11T01:15:00+00:00",
+    },
+    claims: claimRows(MIN_NE_GAME.claim_counts, "MIN-NE"),
+  },
+};
+
+const BASE = { season: 2026, through_date: "2026-12-10" };
+const SEASON_BODY = { ...BASE, view: "season", summary: SEASON_SUMMARY, weeks: WEEKS };
+const WEEK_BODIES: Record<string, unknown> = {
+  "regular|Week 1": { ...BASE, view: "week", season_phase: "regular", week_label: "Week 1", summary: WEEK_1, games: [] },
+  "regular|Week 13": { ...BASE, view: "week", season_phase: "regular", week_label: "Week 13", summary: WEEK_13, games: [DAL_SEA_GAME] },
+  "regular|Week 14": { ...BASE, view: "week", season_phase: "regular", week_label: "Week 14", summary: WEEK_14, games: [MIN_NE_GAME, PENDING] },
+};
+
+type Reply = { status: number; body?: unknown };
+let override: ((url: URL) => Reply | undefined) | null = null;
+const requests: Array<{ url: URL; authorization: string | null; method: string }> = [];
+
+function reply(url: URL): Reply {
+  const forced = override?.(url);
+  if (forced) return forced;
+  const q = url.searchParams;
+  if (q.has("game_id")) {
+    const found = GAMES[q.get("game_id") ?? ""];
+    return found ? { status: 200, body: { ...BASE, view: "game", game: found } } : { status: 404 };
+  }
+  if (q.has("week")) {
+    const found = WEEK_BODIES[`${q.get("phase")}|${q.get("week")}`];
+    return found ? { status: 200, body: found } : { status: 404 };
+  }
+  return { status: 200, body: SEASON_BODY };
+}
+
+const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = new URL(String(input));
+  const headers = new Headers(init?.headers);
+  requests.push({ url, authorization: headers.get("Authorization"), method: init?.method ?? "GET" });
+  const { status, body } = reply(url);
+  return new Response(body === undefined ? "raw backend detail" : JSON.stringify(body), { status });
+});
+
+function scopes(): string[] {
+  return requests.map(({ url }) => {
+    const q = url.searchParams;
+    if (q.has("game_id")) return `game:${q.get("game_id")}`;
+    if (q.has("week")) return `week:${q.get("phase")}:${q.get("week")}`;
+    return "season";
+  });
+}
 
 function LocationProbe() {
   const location = useLocation();
   return <div data-testid="location">{location.pathname + location.search}</div>;
 }
 
+let client: QueryClient;
 function renderPreview(path: string) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
@@ -60,374 +265,318 @@ function renderPreview(path: string) {
 
 beforeEach(() => {
   mocks.isAdmin = true;
+  mocks.token = "test-token";
+  override = null;
+  requests.length = 0;
+  fetchMock.mockClear();
+  vi.stubGlobal("fetch", fetchMock);
 });
 
-describe("2026 preview counting rules", () => {
-  it("reconciles the frozen export to 192 finals, 176 graded games and 5,309 claims", () => {
-    expect(data).not.toBeNull();
-    expect(reconcileExport(data)).toEqual({ ok: true, finals: 192, graded: 176, claims: 5309, duplicateGameIds: 0 });
+/** A failed request is retried once before the error shows, so allow for that wait. */
+const AFTER_RETRY = { timeout: 4000 };
+
+// ---------- Display rules ----------
+
+describe("2026 report display rules", () => {
+  it("keeps a null server rate as an em dash and formats fractions", () => {
+    expect(formatFraction(null)).toBe("—");
+    expect(formatFraction(76 / 123)).toBe("61.8%");
   });
 
-  it("fails reconciliation when a total differs", () => {
-    const short: PreviewExport = { ...data, games: data.games.slice(1) };
-    expect(reconcileExport(short).ok).toBe(false);
-  });
-
-  it("rejects an unsupported export shape", () => {
-    expect(parsePreviewExport({ games: [{ game_id: "x" }] })).toBeNull();
-    expect(parsePreviewExport(null)).toBeNull();
-  });
-
-  it("shows an em dash for a zero denominator", () => {
-    expect(rate(0, 0)).toBeNull();
-    expect(formatRate(0, 0)).toBe("—");
-    expect(formatRate(20, 32)).toBe("62.5%");
-  });
-
-  it("excludes unavailable claims from eligible claims and keeps neutral/mixed", () => {
-    const counts = countClaims([
-      { claim_id: "a", core_area: "x", claim_text: null, grade: "validated" },
-      { claim_id: "b", core_area: "x", claim_text: null, grade: "neutral_mixed" },
-      { claim_id: "c", core_area: "x", claim_text: null, grade: "not_validated" },
-      { claim_id: "d", core_area: "x", claim_text: null, grade: "unavailable" },
-    ]);
-    expect(counts.eligible).toBe(3);
-    expect(counts.validated).toBe(1);
-  });
-
-  it("splits coverage into 1 saved pregame, 175 reconstructed and 16 unavailable", () => {
-    const split = splitBySource(data.games);
-    expect(split.savedPregame.finals).toBe(1);
-    expect(split.reconstructed.finals).toBe(175);
-    expect(split.unavailable.finals).toBe(16);
-  });
-
-  it("counts only decided picks toward accuracy", () => {
-    const { picks } = summarizeGames(data.games);
-    expect(picks.decided).toBe(picks.correct + picks.incorrect);
-    expect(picks).toMatchObject({ correct: 76, incorrect: 46, noPick: 53, undecided: 1 });
-  });
-
-  it("Week 1 has 16 finals, zero graded and no rate", () => {
-    const week1 = summarizeWeeks(data)[0];
-    expect(week1.week).toBe(1);
-    expect(week1.all.finals).toBe(16);
-    expect(week1.all.graded).toBe(0);
-    expect(formatRate(week1.all.claims.validated, week1.all.claims.eligible)).toBe("—");
-  });
-
-  it("PIT at CLE counts toward claims and adds zero picks", () => {
-    const game = findGame(data, PIT_CLE)!;
-    expect(game.evidence_source).toBe("saved_pregame");
-    expect(countClaims(game.claims)).toMatchObject({ total: 25, validated: 11, missed: 6, neutralMixed: 8, unavailable: 0 });
-    expect(summarizeGames([game]).picks).toMatchObject({ decided: 0, noPick: 1 });
-  });
-
-  it("CAR at TB area breakdown is 12/12, 8/9, 0/5 and 0/6", () => {
-    expect(areaBreakdown(findGame(data, CAR_TB)!)).toEqual([
-      { area: "Scoring Efficiency", validated: 12, eligible: 12 },
-      { area: "Offensive Output", validated: 8, eligible: 9 },
-      { area: "Defensive Control", validated: 0, eligible: 5 },
-      { area: "Disruption and Turnovers", validated: 0, eligible: 6 },
-    ]);
-  });
-});
-
-describe("2026 preview season figures", () => {
-  const weeks = summarizeWeeks(data);
-
-  it("winner-pick accuracy is 76 of 122 decided picks, all reconstructed", () => {
-    const { picks } = summarizeGames(data.games);
-    expect(picks).toMatchObject({ correct: 76, decided: 122, noPick: 53, undecided: 1, unavailable: 16 });
-    expect(formatRate(picks.correct, picks.decided)).toBe("62.3%");
-    expect(splitBySource(data.games).reconstructed.picks.decided).toBe(122);
-  });
-
-  it("coverage is 176 of 192 finals graded: 175 reconstructed and 1 saved pregame", () => {
-    const split = splitBySource(data.games);
-    expect(summarizeGames(data.games)).toMatchObject({ graded: 176, finals: 192 });
-    expect(split.reconstructed.graded).toBe(175);
-    expect(split.savedPregame.graded).toBe(1);
-  });
-
-  it("ranks the four areas from lowest to highest validation rate", () => {
-    const ranked = rankAreas(data.games).map(({ area, counts }) => [
-      area,
-      counts.validated,
-      counts.eligible,
-      formatRate(counts.validated, counts.eligible),
-    ]);
-    expect(ranked).toEqual([
-      ["Disruption and Turnovers", 432, 1075, "40.2%"],
-      ["Scoring Efficiency", 1045, 2066, "50.6%"],
-      ["Defensive Control", 455, 778, "58.5%"],
-      ["Offensive Output", 816, 1390, "58.7%"],
-    ]);
-  });
-
-  it("Disruption and Turnovers splits into 432 validated, 399 missed and 244 neutral/mixed", () => {
-    expect(summarizeArea(data.games, DISRUPTION)).toMatchObject({
-      validated: 432,
-      missed: 399,
-      neutralMixed: 244,
-      unavailable: 0,
-      eligible: 1075,
-    });
-  });
-
-  it("Disruption and Turnovers ranked lowest in 10 of 12 graded weeks", () => {
-    expect(lowestWeekCount(weeks, DISRUPTION)).toEqual({ lowest: 10, gradedWeeks: 12 });
-    expect(lowestWeekCount(weeks, "Scoring Efficiency").lowest).toBe(2);
-  });
-
-  it("an area's weekly results are chronological and Week 1 has no rate", () => {
-    const byWeek = areaByWeek(weeks, DISRUPTION);
-    expect(byWeek.map((result) => result.week)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
-    expect(byWeek[0].counts.eligible).toBe(0);
-    expect(byWeek[0].lowest).toBe(false);
-    expect(byWeek[1].counts).toMatchObject({ validated: 36, eligible: 94 });
-    expect(byWeek[3].counts).toMatchObject({ validated: 32, eligible: 89 });
-    expect(byWeek[3].lowest).toBe(false);
-  });
-
-  it("claims held in 1,445 of 2,314 correct-pick and 511 of 1,388 missed-pick claims", () => {
-    const held = claimsByPickOutcome(data.games);
-    expect(held.correctPick).toMatchObject({ validated: 1445, eligible: 2314 });
-    expect(held.missedPick).toMatchObject({ validated: 511, eligible: 1388 });
-    expect(formatRate(1445, 2314)).toBe("62.4%");
-    expect(formatRate(511, 1388)).toBe("36.8%");
-  });
-
-  it("counts saved-pregame claims for the view: 25 in the season, 7 in Disruption and Turnovers", () => {
-    expect(savedPregameClaims(data.games)).toBe(25);
-    expect(savedPregameClaims(data.games, DISRUPTION)).toBe(7);
-    expect(savedPregameClaims(weeks[1].games)).toBe(0);
-  });
-
-  it("Week 4 across all areas is 222 of 471 with saved-pregame and reconstructed claims combined", () => {
-    const week4 = weeks.find((week) => week.week === 4)!;
-    expect(week4.all.claims).toMatchObject({ validated: 222, eligible: 471 });
-    expect(formatRate(222, 471)).toBe("47.1%");
+  it("ranks areas by the server rate, lowest first, and leaves out areas with no rate", () => {
+    const ranked = rankAreas([...SEASON_AREAS, { area: "Empty", ...NO_CLAIMS }]);
+    expect(ranked.map((a) => a.area)).toEqual([DISRUPTION, AREAS[1], AREAS[2], AREAS[0]]);
   });
 
   it("only the four known areas can be selected by link", () => {
     expect(areaFromSlug("disruption-and-turnovers")).toBe(DISRUPTION);
-    expect(areaFromSlug("not-an-area")).toBeNull();
-    expect(previewHref({ week: 4, area: DISRUPTION })).toBe(
-      "/admin/claim-health?report=2026&week=4&area=disruption-and-turnovers",
+    expect(areaFromSlug("anything-else")).toBeNull();
+  });
+
+  it("keeps numeric regular-season week links and names postseason weeks by phase and label", () => {
+    expect(previewHref({ week: { phase: "regular", label: "Week 13" } })).toBe("/admin/claim-health?report=2026&week=13");
+    expect(previewHref({ week: { phase: "postseason", label: "Wild Card" } })).toBe(
+      "/admin/claim-health?report=2026&phase=postseason&week=Wild+Card",
     );
+    expect(previewHref({ gameId: DAL_SEA, area: DISRUPTION })).toBe(
+      "/admin/claim-health?report=2026&game=20261207_DAL%40SEA&area=disruption-and-turnovers",
+    );
+  });
+
+  it("reads a week from the address with phase as part of its identity", () => {
+    expect(weekFromParams(new URLSearchParams("week=13"), WEEKS)).toEqual({ phase: "regular", label: "Week 13" });
+    expect(weekFromParams(new URLSearchParams("week=99"), WEEKS)).toBeNull();
+    expect(weekFromParams(new URLSearchParams("phase=postseason&week=Wild Card"), WEEKS)).toEqual({
+      phase: "postseason",
+      label: "Wild Card",
+    });
+  });
+
+  it("shows the MIN at NE capture as 7:31:36 PM Eastern on Dec 10", () => {
+    const text = formatCaptureTime("2026-12-11T00:31:36.597631+00:00") ?? "";
+    expect(text).toContain("Dec 10, 2026");
+    expect(text).toMatch(/7:31:36\sPM EST/);
+    expect(formatCaptureTime("not a time")).toBeNull();
+  });
+
+  it("rejects a season response in an unsupported shape", () => {
+    expect(isSeasonResponse(SEASON_BODY)).toBe(true);
+    expect(isSeasonResponse({ ...SEASON_BODY, view: "week" })).toBe(false);
+    expect(isSeasonResponse({ ...BASE, view: "season", games: [] })).toBe(false);
   });
 });
 
+// ---------- Live fetch and scopes ----------
 
-describe("2026 preview screens", () => {
-  it("is hidden from non-admins", async () => {
+describe("2026 report requests", () => {
+  it("is hidden from non-admins and sends nothing", async () => {
     mocks.isAdmin = false;
-    renderPreview(previewHref());
+    renderPreview("/admin/claim-health?report=2026");
     expect(await screen.findByText("Admin access required.")).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("season page sends one read-only request to the dev candidate with the bearer token", async () => {
+    renderPreview("/admin/claim-health?report=2026");
+    await screen.findByTestId("pick-record");
+    expect(scopes()).toEqual(["season"]);
+    const [{ url, authorization, method }] = requests;
+    expect(url.origin).toBe(CLAIM_HEALTH_DEV_ORIGIN);
+    expect(url.pathname).toBe("/admin/gamelens/claim-health/season");
+    expect(url.searchParams.get("season")).toBe("2026");
+    expect(authorization).toBe("Bearer test-token");
+    expect(method).toBe("GET");
+  });
+
+  it("fetches a week only when it is selected, by phase and week label", async () => {
+    const user = userEvent.setup();
+    renderPreview("/admin/claim-health?report=2026");
+    await user.click(await screen.findByTestId("week-row-regular-week-13"));
+    await screen.findByTestId(`game-row-${DAL_SEA}`);
+    expect(scopes()).toEqual(["season", "week:regular:Week 13"]);
+    expect(screen.getByTestId("location")).toHaveTextContent("/admin/claim-health?report=2026&week=13");
+  });
+
+  it("fetches a game by its full game ID instead of phase and week", async () => {
+    renderPreview(`/admin/claim-health?report=2026&game=${encodeURIComponent(DAL_SEA)}`);
+    await screen.findByTestId("claims-card");
+    expect(scopes()).toEqual(["season", `game:${DAL_SEA}`]);
+    const gameRequest = requests[1].url;
+    expect(gameRequest.search).toContain("game_id=20261207_DAL%40SEA");
+    expect(gameRequest.searchParams.has("week")).toBe(false);
+    expect(gameRequest.searchParams.has("phase")).toBe(false);
+  });
+
+  it("asks for a postseason week by phase and URL-encoded label, and reports a missing week", async () => {
+    renderPreview("/admin/claim-health?report=2026&phase=postseason&week=Wild%20Card");
+    expect(await screen.findByText("Week not found.")).toBeInTheDocument();
+    expect(scopes()).toEqual(["season", "week:postseason:Wild Card"]);
+    expect(requests[1].url.search).toContain("week=Wild+Card");
+  });
+
+  it("keeps every report query out of the persisted cache", async () => {
+    renderPreview(`/admin/claim-health?report=2026&game=${encodeURIComponent(MIN_NE)}`);
+    await screen.findByTestId("capture");
+    const queries = client.getQueryCache().getAll();
+    expect(queries).toHaveLength(2);
+    expect(queries.every((query) => query.meta?.persist === false)).toBe(true);
+    expect(JSON.stringify(queries.map((query) => query.queryKey))).not.toContain("test-token");
+  });
+});
+
+describe("2026 report request states", () => {
+  it("sends nothing and says so when there is no session", async () => {
+    mocks.token = null;
+    renderPreview("/admin/claim-health?report=2026");
+    expect(await screen.findByText("Not signed in.")).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("401 shows a sign-in state with no retry", async () => {
+    override = () => ({ status: 401 });
+    renderPreview("/admin/claim-health?report=2026");
+    expect(await screen.findByText("Not signed in.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+  });
+
+  it("403 shows an admin-required state with no retry", async () => {
+    override = () => ({ status: 403 });
+    renderPreview("/admin/claim-health?report=2026");
+    expect(await screen.findByTestId("load-error")).toHaveAttribute("data-error-kind", "forbidden");
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+  });
+
+  it("a server error is visible, hides the raw body and can be retried", async () => {
+    const user = userEvent.setup();
+    override = () => ({ status: 503 });
+    renderPreview("/admin/claim-health?report=2026");
+    expect(await screen.findByText("Could not load the 2026 season.", {}, AFTER_RETRY)).toBeInTheDocument();
+    expect(screen.queryByText(/raw backend detail/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("pick-record")).not.toBeInTheDocument();
+    override = null;
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("pick-record")).toBeInTheDocument();
+  });
+
+  it("an unsupported response shows no figures", async () => {
+    override = () => ({ status: 200, body: { season: 2026, view: "season" } });
+    renderPreview("/admin/claim-health?report=2026");
+    expect(await screen.findByText("2026 report unavailable.")).toBeInTheDocument();
     expect(screen.queryByTestId("pick-record")).not.toBeInTheDocument();
   });
 
-  it("season page leads with the pick record, then the four areas, then the weeks", async () => {
-    renderPreview(previewHref());
+  it("a missing game returns a not-found state", async () => {
+    renderPreview("/admin/claim-health?report=2026&game=20261207_XXX%40YYY");
+    expect(await screen.findByText("Game not found.")).toBeInTheDocument();
+  });
+
+  it("a week error leaves the season banner in place and can be retried", async () => {
+    const user = userEvent.setup();
+    override = (url) => (url.searchParams.has("week") ? { status: 500 } : undefined);
+    renderPreview("/admin/claim-health?report=2026&week=13");
+    expect(await screen.findByText("Could not load Week 13.", {}, AFTER_RETRY)).toBeInTheDocument();
+    expect(screen.getByTestId("through-date")).toHaveTextContent("Through Dec 10, 2026");
+    override = null;
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId(`game-row-${DAL_SEA}`)).toBeInTheDocument();
+  });
+
+  it("an empty season says so", async () => {
+    override = () => ({ status: 200, body: { ...BASE, through_date: null, view: "season", summary: summary(EMPTY), weeks: [] } });
+    renderPreview("/admin/claim-health?report=2026");
+    expect(await screen.findByText("No 2026 games reported yet.")).toBeInTheDocument();
+    expect(screen.getByTestId("through-date")).toHaveTextContent("Through date not reported");
+  });
+});
+
+// ---------- Screens ----------
+
+describe("2026 report screens", () => {
+  it("season page shows the server figures: 61.8% of 123 decided picks, 178 of 194 finals graded", async () => {
+    renderPreview("/admin/claim-health?report=2026");
     const record = await screen.findByTestId("pick-record");
-    expect(record).toHaveTextContent("62.3%");
-    expect(record).toHaveTextContent("76 correct of 122 decided picks");
-    expect(record).toHaveTextContent("All 122 decided picks in this preview were reconstructed.");
-    expect(screen.getByTestId("coverage-line")).toHaveTextContent(
-      "176 of 192 finals graded · 175 reconstructed · 1 saved pregame",
-    );
+    expect(within(record).getByText("61.8%")).toBeInTheDocument();
+    expect(within(record).getByText("76 correct of 123 decided picks")).toBeInTheDocument();
+    expect(screen.getByTestId("coverage-line")).toHaveTextContent("178 of 194 finals graded · 176 reconstructed · 2 saved pregame");
+    expect(screen.getByTestId("coverage-pending")).toHaveTextContent("2 pending final");
+    expect(screen.getByTestId("through-date")).toHaveTextContent("Through Dec 10, 2026");
+    expect(screen.getByText(/Dev API preview/)).toBeInTheDocument();
+  });
 
-    const areaRows = screen.getAllByTestId(/^area-row-/);
-    expect(areaRows.map((row) => row.getAttribute("data-testid"))).toEqual([
+  it("lists the four areas before the weeks, lowest rate first", async () => {
+    renderPreview("/admin/claim-health?report=2026");
+    const rows = await screen.findAllByTestId(/^area-row-/);
+    expect(rows.map((row) => row.getAttribute("data-testid"))).toEqual([
       "area-row-disruption-and-turnovers",
-      "area-row-scoring-efficiency",
-      "area-row-defensive-control",
       "area-row-offensive-output",
+      "area-row-defensive-control",
+      "area-row-scoring-efficiency",
     ]);
-    expect(areaRows[0]).toHaveTextContent("40.2%");
-    expect(areaRows[0]).toHaveTextContent("432/1,075");
-    expect(areaRows[1]).toHaveTextContent("50.6%");
-    expect(areaRows[1]).toHaveTextContent("1,045/2,066");
-    expect(areaRows[2]).toHaveTextContent("58.5%");
-    expect(areaRows[2]).toHaveTextContent("455/778");
-    expect(areaRows[3]).toHaveTextContent("58.7%");
-    expect(areaRows[3]).toHaveTextContent("816/1,390");
-    expect(screen.getByText(/Includes 25 saved-pregame claims\./)).toBeInTheDocument();
-
-    const firstWeek = screen.getByTestId("week-row-1");
-    const follows = (earlier: Element, later: Element) =>
-      Boolean(earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(follows(record, areaRows[0])).toBe(true);
-    expect(follows(areaRows[3], firstWeek)).toBe(true);
-
-    for (let week = 1; week <= 13; week += 1) {
-      expect(screen.getByTestId(`week-row-${week}`)).toHaveAttribute("href", previewHref({ week }));
-    }
-    expect(firstWeek).toHaveTextContent("Pregame inputs unavailable");
-    expect(screen.getByTestId("week-validation-4")).toHaveTextContent("47.1%");
-    expect(screen.getByTestId("week-validation-4")).toHaveTextContent("222/471");
-
-    // Supporting detail starts collapsed.
-    expect(screen.queryByTestId("area-detail")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("held-correct")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("results-saved_pregame")).not.toBeInTheDocument();
+    const firstWeek = screen.getByTestId("week-row-regular-week-1");
+    expect(rows[3].compareDocumentPosition(firstWeek) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("Pick details shows claims held in correct-pick and missed-pick games", async () => {
+  it("Week 1 keeps its null rates as em dashes", async () => {
+    renderPreview("/admin/claim-health?report=2026");
+    const validation = await screen.findByTestId("week-validation-regular-week-1");
+    expect(validation).toHaveTextContent("—");
+    expect(validation).toHaveTextContent("Pregame inputs unavailable");
+    expect(screen.getByTestId("week-picks-regular-week-1")).toHaveTextContent("—");
+  });
+
+  it("Pick details and Data details use the server's pick and evidence splits", async () => {
     const user = userEvent.setup();
-    renderPreview(previewHref());
+    renderPreview("/admin/claim-health?report=2026");
     await user.click(await screen.findByRole("button", { name: "Pick details" }));
-    expect(screen.getByTestId("held-correct")).toHaveTextContent("62.4%");
-    expect(screen.getByTestId("held-correct")).toHaveTextContent("1,445/2,314");
-    expect(screen.getByTestId("held-missed")).toHaveTextContent("36.8%");
-    expect(screen.getByTestId("held-missed")).toHaveTextContent("511/1,388");
-    expect(screen.getByTestId("picks-left-out")).toHaveTextContent(
-      "53 no-pick games · 1 tie · 16 with pregame inputs unavailable",
+    expect(screen.getByTestId("held-correct")).toHaveTextContent("1,460/2,340");
+    expect(screen.getByTestId("held-missed")).toHaveTextContent("520/1,410");
+    await user.click(screen.getByRole("button", { name: "Data details" }));
+    expect(screen.getByTestId("results-saved_pregame")).toHaveTextContent("15 of 57 eligible claims");
+    expect(screen.getByTestId("results-reconstructed")).toHaveTextContent("76 of 123 decided picks");
+  });
+
+  it("an area link shows its outcomes and weekly results, and keeps the area into the week", async () => {
+    const user = userEvent.setup();
+    renderPreview("/admin/claim-health?report=2026&area=disruption-and-turnovers");
+    const detail = await screen.findByTestId("area-detail");
+    expect(within(detail).getByTestId("outcome-validated")).toHaveTextContent("440");
+    expect(within(detail).getByTestId("outcome-not_validated")).toHaveTextContent("410");
+    expect(within(detail).getByTestId("outcome-neutral_mixed")).toHaveTextContent("253");
+    expect(within(detail).getByTestId("area-lowest-weeks")).toHaveTextContent("Lowest-rated area in 2 of 2 graded weeks.");
+    expect(within(detail).getByTestId("area-week-regular-week-1")).toHaveTextContent("No eligible claims");
+
+    await user.click(within(detail).getByTestId("area-week-regular-week-13"));
+    expect(await screen.findByTestId("week-overall")).toHaveTextContent("24 of 64 eligible claims · all areas");
+    expect(screen.getByTestId("week-area")).toHaveTextContent("Disruption and Turnovers claim validation");
+    expect(screen.getByTestId("week-area")).toHaveTextContent("2 of 16 eligible claims · this area only");
+    expect(screen.getByTestId("location")).toHaveTextContent("week=13&area=disruption-and-turnovers");
+
+    await user.click(screen.getByTestId(`game-row-${DAL_SEA}`));
+    await screen.findByTestId("claims-card");
+    await user.click(screen.getByRole("link", { name: "Back to Week 13" }));
+    expect(await screen.findByTestId("week-area")).toBeInTheDocument();
+    await user.click(screen.getByRole("link", { name: "Season" }));
+    expect(await screen.findByTestId("area-detail")).toBeInTheDocument();
+  });
+
+  it("Week 13 lists DAL at SEA as reconstructed with a missed pick and 6 of 32", async () => {
+    renderPreview("/admin/claim-health?report=2026&week=13");
+    const row = await screen.findByTestId(`game-row-${DAL_SEA}`);
+    expect(row).toHaveTextContent("Reconstructed");
+    expect(row).toHaveTextContent("Pick missed");
+    expect(row).toHaveTextContent("6/32");
+    expect(row).toHaveTextContent("Dec 7, 2026");
+  });
+
+  it("DAL at SEA shows 6 validated, 23 missed and 3 neutral/mixed with claims collapsed", async () => {
+    const user = userEvent.setup();
+    renderPreview(`/admin/claim-health?report=2026&game=${encodeURIComponent(DAL_SEA)}`);
+    const card = await screen.findByTestId("claims-card");
+    expect(within(card).getByTestId("outcome-validated")).toHaveTextContent("6");
+    expect(within(card).getByTestId("outcome-not_validated")).toHaveTextContent("23");
+    expect(within(card).getByTestId("outcome-neutral_mixed")).toHaveTextContent("3");
+    expect(screen.getByTestId("game-result")).toHaveTextContent("Seattle Seahawks won 27–17");
+    expect(screen.getByTestId("pick-card")).toHaveTextContent("Picked Dallas Cowboys");
+    expect(screen.getByTestId("pick-card")).toHaveTextContent("Pick missed");
+    expect(screen.queryByTestId("capture")).not.toBeInTheDocument();
+    expect(screen.queryByText("DAL-SEA claim 0")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "View supporting claims (32)" }));
+    expect(screen.getByText("DAL-SEA claim 0")).toBeInTheDocument();
+  });
+
+  it("MIN at NE shows saved pregame, an explicit No pick, 4/19/9 and its capture time in Eastern time", async () => {
+    renderPreview(`/admin/claim-health?report=2026&game=${encodeURIComponent(MIN_NE)}`);
+    const capture = await screen.findByTestId("capture");
+    expect(capture).toHaveTextContent("Saved by GameLens (Eastern time)");
+    expect(capture).toHaveTextContent(/Dec 10, 2026, 7:31:36\sPM EST/);
+    expect(screen.getByText("Saved pregame")).toBeInTheDocument();
+    const pick = screen.getByTestId("pick-card");
+    expect(pick).toHaveTextContent("No pick");
+    expect(pick).toHaveTextContent("GameLens explicitly made no pick.");
+    expect(screen.queryByText("Pregame inputs unavailable.")).not.toBeInTheDocument();
+    const card = screen.getByTestId("claims-card");
+    expect(within(card).getByTestId("outcome-validated")).toHaveTextContent("4");
+    expect(within(card).getByTestId("outcome-not_validated")).toHaveTextContent("19");
+    expect(within(card).getByTestId("outcome-neutral_mixed")).toHaveTextContent("9");
+    expect(screen.getByRole("link", { name: "Back to Week 14" })).toHaveAttribute(
+      "href",
+      "/admin/claim-health?report=2026&week=14",
     );
   });
 
-  it("Data details keeps saved-pregame and reconstructed results apart", async () => {
-    const user = userEvent.setup();
-    renderPreview(previewHref());
-    await user.click(await screen.findByRole("button", { name: "Data details" }));
-    expect(screen.getByTestId("results-saved_pregame")).toHaveTextContent("11 of 25 eligible claims");
-    expect(screen.getByTestId("results-saved_pregame")).toHaveTextContent("0 of 0 decided picks");
-    expect(screen.getByTestId("results-reconstructed")).toHaveTextContent("76 of 122 decided picks");
-  });
-
-  it("one tap on Disruption and Turnovers shows 432 validated, 399 missed and 244 neutral/mixed", async () => {
-    const user = userEvent.setup();
-    renderPreview(previewHref());
-    await user.click(await screen.findByTestId(DISRUPTION_ROW));
-    const detail = within(screen.getByTestId("area-detail"));
-    expect(detail.getByTestId("outcome-validated")).toHaveTextContent("432");
-    expect(detail.getByTestId("outcome-not_validated")).toHaveTextContent("399");
-    expect(detail.getByTestId("outcome-neutral_mixed")).toHaveTextContent("244");
-    expect(detail.getByTestId("area-lowest-weeks")).toHaveTextContent("Lowest-rated area in 10 of 12 graded weeks.");
-    expect(detail.getByText(/Includes 7 saved-pregame claims\./)).toBeInTheDocument();
-
-    const week1 = detail.getByTestId("area-week-1");
-    expect(week1).toHaveTextContent("No eligible claims");
-    expect(week1).toHaveTextContent("—");
-    expect(detail.getByTestId("area-week-2")).toHaveTextContent("38.3%");
-    expect(detail.getByTestId("area-week-2")).toHaveTextContent("36/94");
-    expect(detail.getByTestId("area-week-2")).toHaveTextContent("Lowest area this week");
-    expect(detail.getByTestId("area-week-4")).not.toHaveTextContent("Lowest area this week");
-    expect(screen.getByTestId(DISRUPTION_ROW)).toHaveAttribute("aria-expanded", "true");
-  });
-
-  it("season → area → week → game → back → back keeps the selected area", async () => {
-    const user = userEvent.setup();
-    renderPreview(previewHref());
-    await user.click(await screen.findByTestId(DISRUPTION_ROW));
-    await user.click(screen.getByTestId("area-week-4"));
-    expect(screen.getByTestId("location")).toHaveTextContent(previewHref({ week: 4, area: DISRUPTION }));
-
-    // Both rates appear on the week page and each is labelled.
-    const overall = screen.getByTestId("week-overall");
-    expect(overall).toHaveTextContent("Overall claim validation");
-    expect(overall).toHaveTextContent("47.1%");
-    expect(overall).toHaveTextContent("222 of 471 eligible claims · all areas");
-    const inArea = screen.getByTestId("week-area");
-    expect(inArea).toHaveTextContent("Disruption and Turnovers claim validation");
-    expect(inArea).toHaveTextContent("36.0%");
-    expect(inArea).toHaveTextContent("32 of 89 eligible claims · this area only");
-    expect(inArea).toHaveTextContent("Includes 7 saved-pregame claims.");
-
-    const row = within(screen.getByTestId(`game-row-${PIT_CLE}`));
-    expect(row.getByTestId("game-overall-result")).toHaveTextContent("All areas11/25");
-    expect(row.getByTestId("game-area-result")).toHaveTextContent("Disruption and Turnovers1/7");
-
-    await user.click(screen.getByTestId(`game-row-${PIT_CLE}`));
-    expect(screen.getByTestId("location")).toHaveTextContent(previewHref({ gameId: PIT_CLE, area: DISRUPTION }));
-    expect(screen.getByTestId(`area-${DISRUPTION}`)).toHaveTextContent("Selected area");
-
-    await user.click(screen.getByRole("link", { name: /Back to Week 4/ }));
-    expect(screen.getByTestId("location")).toHaveTextContent(previewHref({ week: 4, area: DISRUPTION }));
-    expect(screen.getByTestId("week-area")).toHaveTextContent("36.0%");
-
-    await user.click(screen.getByRole("link", { name: "Season" }));
-    expect(screen.getByTestId("location")).toHaveTextContent(previewHref({ area: DISRUPTION }));
-    expect(within(screen.getByTestId("area-detail")).getByTestId("outcome-not_validated")).toHaveTextContent("399");
-  });
-
-  it("Week 4 shows 222 of 471 when opened from the week list, with no area in view", async () => {
-    const user = userEvent.setup();
-    renderPreview(previewHref());
-    await user.click(await screen.findByTestId("week-row-4"));
-    expect(screen.getByTestId("week-overall")).toHaveTextContent("47.1%");
-    expect(screen.getByTestId("week-overall")).toHaveTextContent("222 of 471 eligible claims");
-    expect(screen.queryByTestId("week-area")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("game-area-result")).not.toBeInTheDocument();
-  });
-
-  it("an unknown area in the address shows the plain season page", async () => {
-    renderPreview(`${previewHref()}&area=not-an-area`);
-    expect(await screen.findByTestId("pick-record")).toBeInTheDocument();
-    expect(screen.queryByTestId("area-detail")).not.toBeInTheDocument();
-  });
-
-  it("Week 1 explains why nothing is graded and still lists all 16 finals", async () => {
-    renderPreview(previewHref({ week: 1 }));
-    expect(await screen.findByTestId("week-unavailable")).toHaveTextContent("Pregame inputs unavailable");
-    expect(screen.getAllByTestId(/^game-row-/)).toHaveLength(16);
-    expect(screen.getByTestId("week-overall")).toHaveTextContent("—");
-    expect(screen.getByText("Nothing to grade")).toBeInTheDocument();
-  });
-
-  it("Week 4 lists 16 finals with PIT at CLE as saved pregame and no pick", async () => {
-    renderPreview(previewHref({ week: 4 }));
-    const row = await screen.findByTestId(`game-row-${PIT_CLE}`);
-    expect(screen.getAllByTestId(/^game-row-/)).toHaveLength(16);
-    expect(row).toHaveTextContent("Saved pregame");
-    expect(row).toHaveTextContent("No pick");
-    expect(row).toHaveTextContent("11/25");
-  });
-
-  it("CAR at TB reads from score, pick and areas with supporting claims collapsed", async () => {
-    const user = userEvent.setup();
-    renderPreview(previewHref());
-    await user.click(await screen.findByTestId("week-row-12"));
-    await user.click(await screen.findByTestId(`game-row-${CAR_TB}`));
-    expect(screen.getByTestId("location")).toHaveTextContent(`game=${encodeURIComponent(CAR_TB)}`);
-
-    expect(screen.getByTestId("game-result")).toHaveTextContent("Carolina Panthers won 38–20");
-    const pick = screen.getByTestId("pick-card");
-    expect(pick).toHaveTextContent("Picked Tampa Bay Buccaneers");
-    expect(pick).toHaveTextContent("Pick missed");
-    expect(pick).toHaveTextContent("Mixed Profile");
-    expect(pick).toHaveTextContent("Low");
-    expect(screen.getByTestId("claims-card")).toHaveTextContent("20 of 32 claims validated");
-    expect(screen.getByTestId("area-Scoring Efficiency")).toHaveTextContent("12/12");
-    expect(screen.getByTestId("area-Offensive Output")).toHaveTextContent("8/9");
-    expect(screen.getByTestId("area-Defensive Control")).toHaveTextContent("0/5");
-    expect(screen.getByTestId("area-Disruption and Turnovers")).toHaveTextContent("0/6");
-
-    expect(screen.queryByLabelText("Scoring Efficiency claims")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "View supporting claims (32)" }));
-    expect(within(screen.getByLabelText("Scoring Efficiency claims")).getAllByRole("listitem")).toHaveLength(12);
-
-    await user.click(screen.getByRole("link", { name: /Back to Week 12/ }));
-    expect(screen.getByTestId("location")).toHaveTextContent(previewHref({ week: 12 }));
-    expect(await screen.findByTestId(`game-row-${CAR_TB}`)).toBeInTheDocument();
-  });
-
-  it("PIT at CLE opens directly from its game ID with no pick and its claim outcomes", async () => {
-    renderPreview(previewHref({ gameId: PIT_CLE }));
-    const pick = await screen.findByTestId("pick-card");
-    expect(pick).toHaveTextContent("No pick");
-    expect(pick).not.toHaveTextContent("Pick missed");
-    const claims = screen.getByTestId("claims-card");
-    expect(claims).toHaveTextContent("11 of 25 claims validated");
-    expect(claims).toHaveTextContent("Missed6");
-    expect(claims).toHaveTextContent("Neutral / mixed8");
-    expect(screen.getAllByText("Saved pregame").length).toBeGreaterThan(0);
-  });
-
-  it("keeps missing inputs distinct from an explicit no pick", async () => {
-    renderPreview(previewHref({ gameId: "20260909_NE@SEA" }));
-    expect(await screen.findByText("Pregame inputs unavailable.")).toBeInTheDocument();
-    expect(screen.queryByTestId("pick-card")).not.toBeInTheDocument();
+  it("Week 14 keeps a pending game grey and apart from unavailable and decided results", async () => {
+    renderPreview("/admin/claim-health?report=2026&week=14");
+    const pending = await screen.findByTestId(`game-row-${PENDING_GAME}`);
+    expect(pending).toHaveAttribute("data-report-status", "pending_final");
+    expect(within(pending).getByTestId("pending-label")).toHaveTextContent("Pending final");
+    expect(within(pending).getByTestId("pending-label")).toHaveClass("text-muted-foreground");
+    expect(pending).not.toHaveTextContent("Pregame inputs unavailable");
+    expect(pending).not.toHaveTextContent("Pick correct");
+    expect(pending).not.toHaveTextContent("Pick missed");
+    expect(screen.getByTestId("week-pending")).toHaveTextContent("1 pending final");
+    const saved = screen.getByTestId(`game-row-${MIN_NE}`);
+    expect(saved).toHaveTextContent("Saved pregame");
+    expect(saved).toHaveTextContent("No pick");
+    expect(saved).toHaveTextContent("4/32");
   });
 });

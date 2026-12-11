@@ -264,7 +264,7 @@ export default function AdminClaimHealth() {
             <Suspense
               fallback={
                 <Card>
-                  <CardContent className="p-8 text-sm text-muted-foreground">Loading 2026 historical preview…</CardContent>
+                  <CardContent className="p-8 text-sm text-muted-foreground">Loading 2026 report…</CardContent>
                 </Card>
               }
             >
