@@ -576,7 +576,7 @@ function ScoreCell({
   return (
     <div className={cn("bg-card px-4 py-3", className)} data-testid={testId}>
       <h3 className={KICKER}>{label}</h3>
-      <div className="mt-0.5 font-mono text-3xl font-semibold leading-tight tabular-nums text-foreground">{value}</div>
+      <div className="mt-0.5 font-mono text-3xl font-medium leading-tight tabular-nums text-foreground">{value}</div>
       <div className="mt-0.5 text-xs text-muted-foreground">{children}</div>
     </div>
   );
