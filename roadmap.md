@@ -67,3 +67,9 @@
 - [x] Claim Trends: one aligned table, ranges once, inset selected-area panel with period share bars and weekly history
 - [x] Tests, type check, build, mocked desktop/phone checks
 - [ ] Signed-in dev preview (needs Christian's admin session; Google sign-in cannot be completed here): Claim Trends → Disruption and Turnovers bars vs counts, week link and return keeps the area
+
+## 2026 Claim Health: plain wording and colour polish (draft only)
+- [x] What changed? leads with a plain summary using the exact earlier and later percentages
+- [x] "How the claims were graded" bars: period labels with graded-claim counts, defined legend, teal / amber / blue outcomes
+- [x] Overview: "Trend to watch" linking to the area on Claim Trends; colour cue on evidence coverage
+- [x] Tests, type check, build, mocked desktop/375px checks in both themes (signed-in dev preview still needs Christian's admin session)

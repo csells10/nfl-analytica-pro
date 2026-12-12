@@ -11,6 +11,7 @@ import {
   Equal,
   History,
   Minus,
+  TrendingDown,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -67,8 +68,9 @@ import {
   coverageNote,
   formatChange,
   outcomeBreakdown,
-  outcomeMovementSummary,
+  trendsToWatch,
   validationTrend,
+  whatChangedSummary,
   weekRangeLabel,
   type AreaTrend,
   type ChangeDirection,
@@ -539,7 +541,10 @@ function OverviewView({ data }: { data: SeasonResponse }) {
       <Scoreboard summary={data.summary} />
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_17rem] lg:items-start">
         <WeekList weeks={data.weeks} />
-        <EvidenceCoverage summary={data.summary} />
+        <div className="space-y-5">
+          <TrendToWatch weeks={data.weeks} />
+          <EvidenceCoverage summary={data.summary} />
+        </div>
       </div>
       <div className="space-y-3">
         <PickDetails summary={data.summary} />
@@ -632,12 +637,52 @@ function EvidenceCoverage({ summary }: { summary: Summary }) {
       <h3 id="coverage-heading" className="text-base font-semibold text-foreground">
         Evidence coverage
       </h3>
-      <dl className="divide-y divide-border rounded-lg border border-border bg-card px-4 [&>div]:py-3">
+      <dl className="space-y-3 rounded-lg border border-border bg-card px-4 py-3">
         <CoverageSource source="saved_pregame" count={split.saved_pregame.games} />
         <CoverageSource source="reconstructed" count={split.reconstructed.games} />
         <CoverageSource source="unavailable" count={split.unavailable.games} />
       </dl>
       <p className="text-xs text-muted-foreground">Results by source are in Data details.</p>
+    </aside>
+  );
+}
+
+/** The largest drop in claim validation between the two compared ranges; hidden when nothing fell. */
+function TrendToWatch({ weeks }: { weeks: SeasonWeek[] }) {
+  const trend = validationTrend(weeks);
+  const watched = trendsToWatch(trend);
+  if (trend.status !== "ready" || watched.length === 0) return null;
+  const latestLabel = weekRangeLabel(trend.latest);
+  return (
+    <aside aria-labelledby="watch-heading" className={cn(SECTION_RULE, "space-y-2")} data-testid="trend-to-watch">
+      <h3 id="watch-heading" className="text-base font-semibold text-foreground">
+        Trend to watch
+      </h3>
+      {watched.length > 1 && <p className="text-xs text-muted-foreground">Tied for the largest drop in claims that held up.</p>}
+      <ul className="divide-y divide-border rounded-lg border border-l-2 border-border border-l-accent-warm bg-card">
+        {watched.map((entry) => (
+          <li key={entry.area}>
+            <Link
+              to={previewHref({ area: entry.area })}
+              data-testid={`watch-link-${areaSlug(entry.area)}`}
+              className={cn("group flex items-center gap-2 px-4 py-3 hover:bg-muted/50", LINK_FOCUS)}
+            >
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-semibold text-foreground group-hover:underline">{entry.area}</span>
+                <span className="mt-0.5 flex items-center gap-1.5 text-sm text-foreground">
+                  <TrendingDown className="h-4 w-4 shrink-0 text-accent-warm" aria-hidden />
+                  Down {Math.abs(entry.changePoints ?? 0).toFixed(1)} percentage points
+                </span>
+                <span className="mt-0.5 block text-xs tabular-nums text-muted-foreground">
+                  {weekRangeLabel(trend.earlier)} to {latestLabel} · {entry.latest.validated.toLocaleString()} of{" "}
+                  {entry.latest.eligible.toLocaleString()} claims held up in {latestLabel}
+                </span>
+              </span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+            </Link>
+          </li>
+        ))}
+      </ul>
     </aside>
   );
 }
@@ -909,11 +954,17 @@ function AreaPanel({
 
 type OutcomeKey = ReturnType<typeof outcomeBreakdown>[number]["key"];
 
-/** Neutral tones only; the legend swatches and the figures carry the meaning. */
+/** One colour per outcome, used for its bar segment, legend swatch and row; the text beside it carries the meaning. */
 const SHARE_TONE: Record<OutcomeKey, string> = {
-  validated: "bg-foreground/75",
-  not_validated: "bg-foreground/40",
-  neutral_mixed: "bg-foreground/15",
+  validated: "bg-primary",
+  not_validated: "bg-level-elevated",
+  neutral_mixed: "bg-level-moderate",
+};
+
+const OUTCOME_MEANING: Record<OutcomeKey, string> = {
+  validated: "held up",
+  not_validated: "evidence went against it",
+  neutral_mixed: "no clear result",
 };
 
 const OUTCOME_GRID =
@@ -931,18 +982,18 @@ interface OutcomeShare {
 function ShareBar({ period, label, eligible, shares }: { period: string; label: string; eligible: number; shares: OutcomeShare[] }) {
   const description =
     eligible > 0
-      ? `${label}: ${shares.map((share) => `${share.count.toLocaleString()} ${share.label.toLowerCase()}`).join(", ")} of ${eligible.toLocaleString()} eligible claims`
-      : `${label}: no eligible claims`;
+      ? `${label}: ${shares.map((share) => `${share.count.toLocaleString()} ${share.label.toLowerCase()}`).join(", ")} of ${eligible.toLocaleString()} claims we could grade`
+      : `${label}: no claims we could grade`;
   return (
-    <div className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-center gap-x-3">
-      <span className="text-xs tabular-nums text-muted-foreground" aria-hidden>
-        {label}
-      </span>
+    <div className="space-y-1">
+      <p className="text-xs tabular-nums text-foreground" data-testid={`share-period-${period}`}>
+        {label} · {eligible.toLocaleString()} {eligible === 1 ? "claim" : "claims"}
+      </p>
       <div
         role="img"
         aria-label={description}
         data-testid={`share-bar-${period}`}
-        className="flex h-3 overflow-hidden rounded-sm border border-border bg-card"
+        className="flex h-3.5 overflow-hidden rounded-sm border border-border bg-card"
       >
         {shares.map(
           (share) =>
@@ -980,14 +1031,24 @@ function OutcomeCell({ label, rate, count, eligible }: { label: string; rate: nu
 
 function WhatChanged({ entry, earlierLabel, latestLabel }: { entry: AreaTrend; earlierLabel: string; latestLabel: string }) {
   const outcomes = outcomeBreakdown(entry);
-  const movementSummary = outcomeMovementSummary(entry);
+  const summary = whatChangedSummary(entry);
   return (
     <section aria-labelledby="what-changed-heading" className="space-y-3" data-testid="what-changed">
       <h4 id="what-changed-heading" className={KICKER}>
         What changed?
       </h4>
-      {movementSummary && <p className="text-sm text-foreground">{movementSummary}</p>}
-      <div className="space-y-1.5">
+      {summary && (
+        <p className="text-sm leading-relaxed text-foreground" data-testid="what-changed-summary">
+          {summary}
+        </p>
+      )}
+      <div className="space-y-2">
+        <div>
+          <h5 className="text-sm font-semibold text-foreground">How the claims were graded</h5>
+          <p className="text-xs text-muted-foreground">
+            Each bar is all claims we could grade in that period. Claims without enough postgame evidence are left out.
+          </p>
+        </div>
         <ShareBar
           period="earlier"
           label={earlierLabel}
@@ -1000,10 +1061,20 @@ function WhatChanged({ entry, earlierLabel, latestLabel }: { entry: AreaTrend; e
           eligible={entry.latest.eligible}
           shares={outcomes.map((o) => ({ key: o.key, label: o.label, count: o.latestCount, share: o.latestRate }))}
         />
+        <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground" data-testid="outcome-legend">
+          {outcomes.map((outcome) => (
+            <li key={outcome.key} className="flex items-center gap-1.5">
+              <span className={cn("h-2.5 w-2.5 shrink-0 rounded-[2px]", SHARE_TONE[outcome.key])} aria-hidden />
+              <span>
+                <span className="font-medium text-foreground">{outcome.label}</span> · {OUTCOME_MEANING[outcome.key]}
+              </span>
+            </li>
+          ))}
+        </ul>
       </div>
       <div className="divide-y divide-border border-y border-border text-sm">
         <div className={cn(OUTCOME_GRID, "py-1.5 text-[11px] text-muted-foreground")} aria-hidden>
-          <span>Share of eligible</span>
+          <span>% of claims we could grade</span>
           <span className="text-right">{earlierLabel}</span>
           <span className="text-right">{latestLabel}</span>
           <span className="text-right">Change</span>
@@ -1013,7 +1084,7 @@ function WhatChanged({ entry, earlierLabel, latestLabel }: { entry: AreaTrend; e
           return (
             <div key={outcome.key} className={cn(OUTCOME_GRID, "py-1.5")} data-testid={`trend-outcome-${outcome.key}`}>
               <span className="flex items-center gap-1.5 font-medium text-foreground">
-                <span className={cn("h-2.5 w-2.5 shrink-0 rounded-[2px] border border-border", SHARE_TONE[outcome.key])} aria-hidden />
+                <span className={cn("h-2.5 w-2.5 shrink-0 rounded-[2px]", SHARE_TONE[outcome.key])} aria-hidden />
                 {outcome.label}
               </span>
               <OutcomeCell label={earlierLabel} rate={outcome.earlierRate} count={outcome.earlierCount} eligible={entry.earlier.eligible} />
@@ -1030,7 +1101,7 @@ function WhatChanged({ entry, earlierLabel, latestLabel }: { entry: AreaTrend; e
         })}
       </div>
       <p className="text-xs text-muted-foreground">
-        All three outcomes use the same eligible claims denominator. The counts describe the arithmetic, not a cause.
+        Each percentage is a share of the same graded claims in its period. The counts describe the arithmetic, not a cause.
       </p>
     </section>
   );
@@ -1157,9 +1228,16 @@ function WeekList({ weeks }: { weeks: SeasonWeek[] }) {
   );
 }
 
+/** Colour cue for each evidence source on Overview; the label and count beside it carry the meaning. */
+const COVERAGE_CUE: Record<EvidenceSource, string> = {
+  saved_pregame: "border-l-primary",
+  reconstructed: "border-l-level-moderate",
+  unavailable: "border-l-muted-foreground/40",
+};
+
 function CoverageSource({ source, count }: { source: EvidenceSource; count: number }) {
   return (
-    <div>
+    <div className={cn("border-l-2 pl-3", COVERAGE_CUE[source])}>
       <dt>
         <EvidenceLabel source={source} />
       </dt>

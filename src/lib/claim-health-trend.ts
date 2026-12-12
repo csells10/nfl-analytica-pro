@@ -3,7 +3,7 @@
 // them, per football area. Each window's rate is its summed validated claims
 // over its summed eligible claims; weekly percentages are never averaged.
 import type { SeasonWeek } from "@/lib/claim-health-season-api";
-import { FOOTBALL_AREAS, findArea, regularWeekNumber, shareOf, weekPhase, weekRef } from "@/lib/claim-health-preview";
+import { FOOTBALL_AREAS, findArea, formatFraction, regularWeekNumber, shareOf, weekPhase, weekRef } from "@/lib/claim-health-preview";
 
 const WINDOW_WEEKS = 4;
 
@@ -135,15 +135,54 @@ export function outcomeBreakdown(entry: AreaTrend) {
   });
 }
 
-/** Describes only the relative movement in outcome shares, not its cause. */
-export function outcomeMovementSummary(entry: AreaTrend): string | null {
-  const outcomes = outcomeBreakdown(entry);
-  const missed = outcomes.find((outcome) => outcome.key === "not_validated")?.changePoints;
-  const neutral = outcomes.find((outcome) => outcome.key === "neutral_mixed")?.changePoints;
-  if (missed == null || neutral == null) return null;
-  if (neutral > 0 && neutral > missed) return "Neutral / mixed rose more than misses.";
-  if (missed > 0 && missed > neutral) return "Misses rose more than neutral / mixed.";
-  return null;
+type OutcomeMovement = ReturnType<typeof outcomeBreakdown>[number];
+
+const SHARE_NAME: Record<OutcomeMovement["key"], string> = {
+  validated: "the share that held up",
+  not_validated: "the share that missed",
+  neutral_mixed: "the share with no clear result",
+};
+
+/** How one share moved between the two periods, with both displayed percentages. */
+function movementPhrase(outcome: OutcomeMovement): string {
+  const from = formatFraction(outcome.earlierRate);
+  const to = formatFraction(outcome.latestRate);
+  if (from === to) return `held at ${to}`;
+  const rose = (outcome.changePoints ?? 0) > 0;
+  if (Math.abs(outcome.changePoints ?? 0) < 1) return `edged ${rose ? "up" : "down"} from ${from} to ${to}`;
+  return `${rose ? "rose" : "fell"} from ${from} to ${to}`;
+}
+
+function capitalize(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/**
+ * One or two plain sentences on how the area's graded claims split differently
+ * in the later period. Compares shares of claims, never raw counts, and
+ * describes the arithmetic only. Null when either period has nothing to compare.
+ */
+export function whatChangedSummary(entry: AreaTrend): string | null {
+  const [validated, missed, neutral] = outcomeBreakdown(entry);
+  if (validated.changePoints === null || missed.changePoints === null || neutral.changePoints === null) return null;
+
+  const from = formatFraction(validated.earlierRate);
+  const to = formatFraction(validated.latestRate);
+  if (from === to) return `About the same share of ${entry.area} claims held up: ${to} in both periods.`;
+
+  const fell = validated.changePoints < 0;
+  // The outcome that absorbed most of the movement comes first.
+  const missedLeads = fell ? missed.changePoints >= neutral.changePoints : missed.changePoints <= neutral.changePoints;
+  const [lead, other] = missedLeads ? [missed, neutral] : [neutral, missed];
+  return (
+    `A ${fell ? "smaller" : "larger"} share of ${entry.area} claims held up, ${fell ? "down" : "up"} from ${from} to ${to}. ` +
+    `${capitalize(SHARE_NAME[lead.key])} ${movementPhrase(lead)}, while ${SHARE_NAME[other.key]} ${movementPhrase(other)}.`
+  );
+}
+
+/** The area or areas with the largest drop between the two periods; several only on an exact tie, none when nothing fell. */
+export function trendsToWatch(trend: ValidationTrend): AreaTrend[] {
+  return trend.status === "ready" ? trend.areas.filter((entry) => entry.largestDrop) : [];
 }
 
 export function weekRangeLabel(range: { firstWeek: number; lastWeek: number }): string {

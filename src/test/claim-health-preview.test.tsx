@@ -12,7 +12,7 @@ import {
   reportView,
   weekFromParams,
 } from "@/lib/claim-health-preview";
-import { formatChange, outcomeBreakdown, outcomeMovementSummary, validationTrend } from "@/lib/claim-health-trend";
+import { formatChange, outcomeBreakdown, trendsToWatch, validationTrend, whatChangedSummary } from "@/lib/claim-health-trend";
 import {
   CLAIM_HEALTH_DEV_ORIGIN,
   isSeasonResponse,
@@ -657,8 +657,8 @@ function trendWeeks(firstWeek: number, totals: WindowTotals, savedPregameGraded 
 }
 
 // Recorded checkpoint, data through Dec 10: Weeks 6–9 against Weeks 10–13.
-const EARLIER: WindowTotals = { [AREAS[2]]: [158, 245], [AREAS[1]]: [281, 455], [AREAS[0]]: [374, 665], [DISRUPTION]: [156, 363, 79] };
-const LATEST: WindowTotals = { [AREAS[2]]: [161, 254], [AREAS[1]]: [267, 457], [AREAS[0]]: [372, 686], [DISRUPTION]: [130, 347, 93] };
+const EARLIER: WindowTotals = { [AREAS[2]]: [158, 245], [AREAS[1]]: [281, 455], [AREAS[0]]: [374, 665, 105], [DISRUPTION]: [156, 363, 79] };
+const LATEST: WindowTotals = { [AREAS[2]]: [161, 254], [AREAS[1]]: [267, 457], [AREAS[0]]: [372, 686, 106], [DISRUPTION]: [130, 347, 93] };
 const PARTIAL_WEEK_14: SeasonWeek = { season_phase: "regular", week_label: "Week 14", summary: WEEK_14 };
 const TREND_WEEKS: SeasonWeek[] = [...trendWeeks(6, EARLIER), ...trendWeeks(10, LATEST, 1), PARTIAL_WEEK_14];
 
@@ -682,9 +682,53 @@ describe("claim validation trend", () => {
       expect(outcome.changePoints).toBe((latest[index] / 347 - earlier[index] / 363) * 100);
     });
     expect(outcomes.map((outcome) => formatChange(outcome.changePoints).text)).toEqual(["−5.5 pp", "+0.5 pp", "+5.0 pp"]);
-    expect(outcomeMovementSummary(entry)).toBe("Neutral / mixed rose more than misses.");
-    expect(outcomeMovementSummary({ ...entry, earlier: entry.latest, latest: entry.earlier })).toBeNull();
-    expect(outcomeMovementSummary({ ...entry, latest: { ...entry.latest, not_validated: 150, neutral_mixed: 67 } })).toBe("Misses rose more than neutral / mixed.");
+  });
+
+  it("explains a change in plain words with the exact earlier and later shares of claims", () => {
+    const areas = readyTrend(TREND_WEEKS).areas;
+    const scoring = areas.find((candidate) => candidate.area === AREAS[0])!;
+    expect(outcomeBreakdown(scoring).map((outcome) => [outcome.earlierCount, outcome.latestCount])).toEqual([[374, 372], [186, 208], [105, 106]]);
+    expect(whatChangedSummary(scoring)).toBe(
+      `A smaller share of ${AREAS[0]} claims held up, down from 56.2% to 54.2%. The share that missed rose from 28.0% to 30.3%, while the share with no clear result edged down from 15.8% to 15.5%.`,
+    );
+    const disruption = areas.find((candidate) => candidate.area === DISRUPTION)!;
+    expect(whatChangedSummary(disruption)).toBe(
+      `A smaller share of ${DISRUPTION} claims held up, down from 43.0% to 37.5%. The share with no clear result rose from 21.8% to 26.8%, while the share that missed edged up from 35.3% to 35.7%.`,
+    );
+    expect(whatChangedSummary({ ...disruption, earlier: disruption.latest, latest: disruption.earlier })).toBe(
+      `A larger share of ${DISRUPTION} claims held up, up from 37.5% to 43.0%. The share with no clear result fell from 26.8% to 21.8%, while the share that missed edged down from 35.7% to 35.3%.`,
+    );
+    expect(whatChangedSummary({ ...disruption, earlier: disruption.latest })).toBe(
+      `About the same share of ${DISRUPTION} claims held up: 37.5% in both periods.`,
+    );
+  });
+
+  it("names the largest drop as the trend to watch, both areas on an exact tie, and nothing when no area fell", () => {
+    const trend = readyTrend(TREND_WEEKS);
+    expect(trendsToWatch(trend).map((entry) => entry.area)).toEqual([DISRUPTION]);
+    const tied = { ...trend, areas: trend.areas.map((entry) => ({ ...entry, largestDrop: entry.area === DISRUPTION || entry.area === AREAS[0] })) };
+    expect(trendsToWatch(tied)).toHaveLength(2);
+    expect(trendsToWatch(readyTrend([...trendWeeks(6, EARLIER), ...trendWeeks(10, EARLIER), PARTIAL_WEEK_14]))).toEqual([]);
+    expect(trendsToWatch({ status: "unavailable", needed: null })).toEqual([]);
+  });
+
+  it("Overview links the trend to watch to that area on Claim Trends and hides it without a comparable drop", async () => {
+    override = () => ({ status: 200, body: { ...SEASON_BODY, weeks: TREND_WEEKS } });
+    const { unmount } = renderPreview("/admin/claim-health?report=2026");
+    const watch = await screen.findByTestId("trend-to-watch");
+    expect(watch).toHaveTextContent(DISRUPTION);
+    expect(watch).toHaveTextContent("Down 5.5 percentage points");
+    expect(watch).toHaveTextContent("Weeks 6–9 to Weeks 10–13 · 130 of 347 claims held up in Weeks 10–13");
+    expect(within(watch).getByRole("link")).toHaveAttribute(
+      "href",
+      "/admin/claim-health?report=2026&view=trends&area=disruption-and-turnovers",
+    );
+    unmount();
+
+    override = null;
+    renderPreview("/admin/claim-health?report=2026");
+    await screen.findByTestId("evidence-coverage");
+    expect(screen.queryByTestId("trend-to-watch")).not.toBeInTheDocument();
   });
 
   it.each(["earlier", "latest"] as const)("makes every outcome unavailable when the %s eligible denominator is zero", (window) => {
@@ -694,7 +738,7 @@ describe("claim validation trend", () => {
       expect(window === "earlier" ? outcome.earlierRate : outcome.latestRate).toBeNull();
       expect(formatChange(outcome.changePoints)).toEqual({ text: "—", direction: null });
     });
-    expect(outcomeMovementSummary(unavailable)).toBeNull();
+    expect(whatChangedSummary(unavailable)).toBeNull();
   });
 
   it("selecting an area shows What changed? with period bars matching the exact counts, without week or game requests", async () => {
@@ -707,7 +751,18 @@ describe("claim validation trend", () => {
     expect(screen.getByTestId("location")).toHaveTextContent("report=2026&view=trends&area=disruption-and-turnovers");
     const panel = await screen.findByTestId("area-detail");
     const changed = within(panel).getByTestId("what-changed");
-    expect(changed).toHaveTextContent("Neutral / mixed rose more than misses.");
+    expect(within(changed).getByTestId("what-changed-summary")).toHaveTextContent(
+      "The share with no clear result rose from 21.8% to 26.8%, while the share that missed edged up from 35.3% to 35.7%.",
+    );
+    expect(changed).toHaveTextContent("How the claims were graded");
+    expect(changed).toHaveTextContent("% of claims we could grade");
+    expect(changed).not.toHaveTextContent(/share of eligible/i);
+    expect(within(changed).getByTestId("share-period-earlier")).toHaveTextContent("Weeks 6–9 · 363 claims");
+    expect(within(changed).getByTestId("share-period-latest")).toHaveTextContent("Weeks 10–13 · 347 claims");
+    const legend = within(changed).getByTestId("outcome-legend");
+    expect(legend).toHaveTextContent("Validated · held up");
+    expect(legend).toHaveTextContent("Missed · evidence went against it");
+    expect(legend).toHaveTextContent("Neutral / mixed · no clear result");
 
     const widths = (period: string) =>
       Array.from(within(changed).getByTestId(`share-bar-${period}`).children).map((segment) => [
@@ -725,7 +780,7 @@ describe("claim validation trend", () => {
       ["neutral_mixed", `${(93 / 347) * 100}%`],
     ]);
     expect(within(changed).getByTestId("share-bar-earlier")).toHaveAccessibleName(
-      "Weeks 6–9: 156 validated, 128 missed, 79 neutral / mixed of 363 eligible claims",
+      "Weeks 6–9: 156 validated, 128 missed, 79 neutral / mixed of 363 claims we could grade",
     );
 
     const validated = within(changed).getByTestId("trend-outcome-validated");
