@@ -60,3 +60,10 @@
 - [x] Loading, empty, 401, 403, 404 and retryable error states; pending results in grey; capture time in Eastern time
 - [x] Tests with mocked signed-in responses for the DAL@SEA and MIN@NE checkpoints; layout screenshots
 - [ ] Live signed-in request against the dev candidate — needs Christian's admin session in the draft preview
+
+## 2026 Claim Health: Overview and Claim Trends layout (draft only)
+- [ ] Two linkable views (`view=trends`); bare area links open Claim Trends
+- [ ] Overview: scoreboard strip with pick provenance, Weeks lead, Evidence coverage sidebar
+- [ ] Claim Trends: one aligned table, ranges once, inset selected-area panel with period share bars and weekly history
+- [ ] Tests, type check, build, mocked desktop/phone checks
+- [ ] Signed-in dev preview: Claim Trends → Disruption and Turnovers bars vs counts, week link and return keeps the area

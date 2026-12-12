@@ -54,11 +54,13 @@ import {
   orderAreas,
   previewHref,
   rankAreas,
+  reportView,
   shareOf,
   weekFromParams,
   weekKey,
   weekRef,
   type AreaWeekResult,
+  type ReportView,
   type WeekRef,
 } from "@/lib/claim-health-preview";
 import {
@@ -70,7 +72,6 @@ import {
   weekRangeLabel,
   type AreaTrend,
   type ChangeDirection,
-  type WindowRate,
 } from "@/lib/claim-health-trend";
 
 const LINK_FOCUS =
@@ -127,7 +128,7 @@ function LiveReport() {
       ) : data.weeks.length === 0 ? (
         <Notice title="No 2026 games reported yet." detail="The season has no weeks to show." />
       ) : (
-        <SeasonOverview data={data} area={area} />
+        <SeasonLevel data={data} area={area} view={reportView(searchParams)} />
       )}
     </div>
   );
@@ -484,282 +485,583 @@ function LabelledRate({ label, counts, testId }: { label: string; counts: ClaimC
   );
 }
 
-// ---------- 1. Season overview ----------
+// ---------- 1. Season level: Overview and Claim Trends ----------
 
-function SeasonOverview({ data, area }: { data: SeasonResponse; area: string | null }) {
+const SECTION_RULE = "border-t-2 border-foreground/60 pt-2";
+const KICKER = "text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground";
+
+const VIEWS: ReadonlyArray<{ view: ReportView; label: string }> = [
+  { view: "overview", label: "Overview" },
+  { view: "trends", label: "Claim Trends" },
+];
+
+function SeasonLevel({ data, area, view }: { data: SeasonResponse; area: string | null; view: ReportView }) {
   return (
-    <div className="space-y-6">
-      <PickRecord summary={data.summary} />
-      <ValidationTrendSection weeks={data.weeks} />
-      <AreaComparison summary={data.summary} weeks={data.weeks} selected={area} />
-      <WeekList weeks={data.weeks} />
-      <DataDetails data={data} />
+    <div className="space-y-5">
+      <ViewSwitch view={view} />
+      {view === "trends" ? <ClaimTrendsView data={data} area={area} /> : <OverviewView data={data} />}
     </div>
   );
 }
 
-function PickRecord({ summary }: { summary: Summary }) {
-  const { picks, by_evidence: split, claims_by_pick: held } = summary;
-  const reconstructedPicks = split.reconstructed.picks.decided;
-  const sourceNote =
-    picks.decided > 0 && reconstructedPicks === picks.decided
-      ? `All ${picks.decided.toLocaleString()} decided picks were reconstructed.`
-      : `${reconstructedPicks.toLocaleString()} reconstructed and ${split.saved_pregame.picks.decided.toLocaleString()} saved-pregame decided picks.`;
-  const pending = pendingText(summary);
+function ViewSwitch({ view }: { view: ReportView }) {
   return (
-    <Card data-testid="pick-record">
-      <CardContent className="p-0">
-        <div className="space-y-2.5 p-4 sm:space-y-3 sm:p-6">
-          <div>
-            <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Winner-pick accuracy</h3>
-            <div className="mt-1 text-4xl font-semibold tabular-nums text-foreground">
-              {formatFraction(picks.accuracy)}
-            </div>
-            <p className="mt-1 text-sm text-foreground">
-              {picks.correct.toLocaleString()} correct of {picks.decided.toLocaleString()} decided picks
-            </p>
-            <p className="mt-0.5 text-xs text-muted-foreground">{sourceNote}</p>
-          </div>
-          <p className="border-t border-border pt-2.5 text-xs text-muted-foreground sm:pt-3 sm:text-sm" data-testid="coverage-line">
-            {summary.graded.toLocaleString()} of {summary.finals.toLocaleString()} finals graded ·{" "}
-            {split.reconstructed.graded.toLocaleString()} reconstructed · {split.saved_pregame.graded.toLocaleString()}{" "}
-            saved pregame
-            {pending && <span data-testid="coverage-pending"> · {pending}</span>}
-          </p>
-        </div>
-        <Details label="Pick details" testId="pick-details" className="rounded-t-none border-x-0 border-b-0">
-          <p className="text-sm text-muted-foreground">
-            An observed relationship, not a cause: how often eligible claims were validated in games where the winner
-            pick was correct, against games where it missed.
-          </p>
-          <dl className="grid grid-cols-2 gap-4">
-            <LabelledRate label="Correct-pick games" counts={held.correct} testId="held-correct" />
-            <LabelledRate label="Missed-pick games" counts={held.incorrect} testId="held-missed" />
-          </dl>
-          <p className="text-xs text-muted-foreground" data-testid="picks-left-out">
-            Left out of pick accuracy: {picks.no_pick.toLocaleString()} no-pick {picks.no_pick === 1 ? "game" : "games"} ·{" "}
-            {picks.undecided.toLocaleString()} {picks.undecided === 1 ? "tie" : "ties"} ·{" "}
-            {picks.unavailable.toLocaleString()} with pregame inputs unavailable.
-          </p>
-        </Details>
-      </CardContent>
-    </Card>
+    <nav aria-label="Report views" className="flex gap-5 border-b border-border">
+      {VIEWS.map((item) => {
+        const current = item.view === view;
+        return (
+          <Link
+            key={item.view}
+            to={previewHref({ view: item.view })}
+            aria-current={current ? "page" : undefined}
+            data-testid={`view-${item.view}`}
+            className={cn(
+              "-mb-px inline-flex min-h-[44px] items-center rounded-sm border-b-2 px-0.5 text-sm font-semibold",
+              current
+                ? "border-foreground text-foreground"
+                : "border-transparent text-muted-foreground hover:text-foreground",
+              LINK_FOCUS,
+            )}
+          >
+            {item.label}
+          </Link>
+        );
+      })}
+    </nav>
   );
 }
 
-const TREND_GRID = "sm:grid-cols-[minmax(11rem,1.4fr)_1fr_1fr_minmax(7rem,auto)]";
-const DIRECTION_LABEL: Record<ChangeDirection, string> = { up: "Up", down: "Down", flat: "No change" };
+// ---------- 1a. Overview ----------
 
-/** Latest four closed regular-season weeks against the four before them, per area. */
-function ValidationTrendSection({ weeks }: { weeks: SeasonWeek[] }) {
-  const trend = validationTrend(weeks);
+function OverviewView({ data }: { data: SeasonResponse }) {
   return (
-    <section aria-labelledby="trend-heading" className="space-y-2" data-testid="validation-trend">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-        <h3 id="trend-heading" className="text-base font-semibold text-foreground">
-          Claim validation trend
-        </h3>
-        {trend.status === "ready" && (
-          <p className="text-xs text-muted-foreground" data-testid="trend-ranges">
-            {weekRangeLabel(trend.earlier)} → {weekRangeLabel(trend.latest)}
-          </p>
-        )}
+    <div className="space-y-6">
+      <Scoreboard summary={data.summary} />
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_17rem] lg:items-start">
+        <WeekList weeks={data.weeks} />
+        <EvidenceCoverage summary={data.summary} />
       </div>
-      {trend.status === "unavailable" ? (
-        <p className="rounded-lg border border-border bg-card px-4 py-3 text-sm text-muted-foreground" data-testid="trend-empty">
-          {trend.needed
-            ? `Not enough closed weeks to compare yet: ${weekRangeLabel(trend.needed)} must all be reported with every final game accounted for.`
-            : "Not enough closed weeks to compare yet: eight consecutive regular-season weeks are needed."}
-        </p>
-      ) : (
-        <>
-          <ul className="overflow-hidden rounded-lg border border-border bg-card">
-            {trend.areas.map((entry) => (
-              <TrendRow
-                key={entry.area}
-                entry={entry}
-                earlierLabel={weekRangeLabel(trend.earlier)}
-                latestLabel={weekRangeLabel(trend.latest)}
-              />
-            ))}
-          </ul>
-          <p className="text-xs text-muted-foreground" data-testid="trend-note">
-            Validated claims of eligible claims, summed across each four-week range. The latest week stays out until
-            the next week appears and its final games are accounted for. {coverageNote(trend.earlier)}{" "}
-            {coverageNote(trend.latest)} A change describes these ranges only.
-          </p>
-        </>
-      )}
+      <div className="space-y-3">
+        <PickDetails summary={data.summary} />
+        <DataDetails data={data} />
+      </div>
+    </div>
+  );
+}
+
+/** Where the decided picks came from, e.g. "all reconstructed"; null when no pick is decided. */
+function pickProvenance(summary: Summary): string | null {
+  const decided = summary.picks.decided;
+  const reconstructed = summary.by_evidence.reconstructed.picks.decided;
+  const saved = summary.by_evidence.saved_pregame.picks.decided;
+  if (decided === 0) return null;
+  if (reconstructed === decided) return "all reconstructed";
+  if (saved === decided) return "all saved pregame";
+  return `${reconstructed.toLocaleString()} reconstructed, ${saved.toLocaleString()} saved pregame`;
+}
+
+function ScoreCell({
+  label,
+  value,
+  testId,
+  className,
+  children,
+}: {
+  label: string;
+  value: string;
+  testId: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className={cn("bg-card px-4 py-3", className)} data-testid={testId}>
+      <h3 className={KICKER}>{label}</h3>
+      <div className="mt-0.5 font-mono text-3xl font-semibold leading-tight tabular-nums text-foreground">{value}</div>
+      <div className="mt-0.5 text-xs text-muted-foreground">{children}</div>
+    </div>
+  );
+}
+
+function Scoreboard({ summary }: { summary: Summary }) {
+  const { picks, claims, by_evidence: split } = summary;
+  const provenance = pickProvenance(summary);
+  const pending = pendingText(summary);
+  return (
+    <section
+      aria-label="Season scoreboard"
+      className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-border lg:grid-cols-[1.4fr_1fr_1fr]"
+    >
+      <ScoreCell
+        label="Winner-pick accuracy"
+        value={formatFraction(picks.accuracy)}
+        testId="pick-record"
+        className="col-span-2 lg:col-span-1"
+      >
+        <span className="text-foreground">
+          {picks.correct.toLocaleString()} of {picks.decided.toLocaleString()} decided picks
+        </span>
+        {provenance && ` · ${provenance}`}
+      </ScoreCell>
+      <ScoreCell label="Claim validation" value={formatFraction(claims.validation_rate)} testId="claim-validation">
+        <span className="text-foreground">
+          {claims.validated.toLocaleString()} of {claims.eligible.toLocaleString()}
+        </span>{" "}
+        eligible claims
+      </ScoreCell>
+      <ScoreCell
+        label="Finals graded"
+        value={`${summary.graded.toLocaleString()}/${summary.finals.toLocaleString()}`}
+        testId="coverage-line"
+      >
+        {split.reconstructed.graded.toLocaleString()} reconstructed · {split.saved_pregame.graded.toLocaleString()} saved
+        pregame
+        {pending && (
+          <span className="block" data-testid="coverage-pending">
+            {pending}
+          </span>
+        )}
+      </ScoreCell>
     </section>
   );
 }
 
-function TrendRow({ entry, earlierLabel, latestLabel }: { entry: AreaTrend; earlierLabel: string; latestLabel: string }) {
-  const change = formatChange(entry.changePoints);
-  const movementSummary = outcomeMovementSummary(entry);
+function EvidenceCoverage({ summary }: { summary: Summary }) {
+  const split = summary.by_evidence;
   return (
-    <li
-      data-testid={`trend-row-${areaSlug(entry.area)}`}
-      className={cn(
-        TREND_GRID,
-        "grid grid-cols-2 items-center gap-x-4 gap-y-1.5 border-b border-border px-4 py-2.5 last:border-b-0 sm:py-3",
-      )}
-    >
-      <span className="col-span-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 sm:col-span-1">
-        <Link
-          to={previewHref({ area: entry.area })}
-          className={cn("text-sm font-medium text-foreground underline-offset-4 hover:underline", LINK_FOCUS)}
-        >
-          {entry.area}
-        </Link>
-        {entry.largestDrop && (
-          <span className="rounded-full border border-border px-1.5 text-[11px] text-muted-foreground">Largest drop</span>
-        )}
-      </span>
-      <TrendWindowRate label={earlierLabel} window={entry.earlier} />
-      <TrendWindowRate label={latestLabel} window={entry.latest} />
-      <span
-        className="col-span-2 flex items-baseline gap-1.5 text-sm tabular-nums sm:col-span-1 sm:justify-end"
-        data-testid="trend-change"
-      >
-        <span className={cn("text-foreground", entry.largestDrop ? "font-semibold" : "font-medium")}>{change.text}</span>
-        {change.direction && <span className="text-xs text-muted-foreground">{DIRECTION_LABEL[change.direction]}</span>}
-      </span>
-      <details className="col-span-2 min-w-0 sm:col-span-4">
-        <summary className={cn("w-fit cursor-pointer rounded-sm text-xs text-muted-foreground underline-offset-4 hover:underline", LINK_FOCUS)}>
-          What changed?<span className="sr-only"> {entry.area}</span>
-        </summary>
-        <div className="mt-2 space-y-2 border-t border-border pt-2">
-          {movementSummary && <p className="text-xs text-muted-foreground">{movementSummary}</p>}
-          <p className="text-xs text-muted-foreground">All three outcomes use the same eligible claims denominator.</p>
-          {outcomeBreakdown(entry).map((outcome) => {
-            const movement = formatChange(outcome.changePoints);
-            return (
-              <div key={outcome.key} className={cn(TREND_GRID, "grid grid-cols-2 items-baseline gap-x-4 gap-y-1 text-sm")} data-testid={`trend-outcome-${outcome.key}`}>
-                <span className="col-span-2 font-medium sm:col-span-1">{outcome.label}</span>
-                <span>
-                  <span className="block text-[11px] text-muted-foreground">{earlierLabel}</span>
-                  {outcome.earlierRate === null ? "—" : <RateWithCounts rate={outcome.earlierRate} numerator={outcome.earlierCount} denominator={entry.earlier.eligible} />}
-                </span>
-                <span>
-                  <span className="block text-[11px] text-muted-foreground">{latestLabel}</span>
-                  {outcome.latestRate === null ? "—" : <RateWithCounts rate={outcome.latestRate} numerator={outcome.latestCount} denominator={entry.latest.eligible} />}
-                </span>
-                <span className="col-span-2 flex items-baseline gap-1.5 tabular-nums sm:col-span-1 sm:justify-end">
-                  {movement.text}
-                  {movement.direction && <span className="text-xs text-muted-foreground">{DIRECTION_LABEL[movement.direction]}</span>}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      </details>
-    </li>
+    <aside aria-labelledby="coverage-heading" className={cn(SECTION_RULE, "space-y-2")} data-testid="evidence-coverage">
+      <h3 id="coverage-heading" className="text-base font-semibold text-foreground">
+        Evidence coverage
+      </h3>
+      <dl className="divide-y divide-border rounded-lg border border-border bg-card px-4 [&>div]:py-3">
+        <CoverageSource source="saved_pregame" count={split.saved_pregame.games} />
+        <CoverageSource source="reconstructed" count={split.reconstructed.games} />
+        <CoverageSource source="unavailable" count={split.unavailable.games} />
+      </dl>
+      <p className="text-xs text-muted-foreground">Results by source are in Data details.</p>
+    </aside>
   );
 }
 
-function TrendWindowRate({ label, window }: { label: string; window: WindowRate }) {
+function PickDetails({ summary }: { summary: Summary }) {
+  const { picks, claims_by_pick: held } = summary;
   return (
-    <span className="text-sm">
-      <span className="block text-[11px] text-muted-foreground">{label}</span>
-      <RateWithCounts rate={window.rate} numerator={window.validated} denominator={window.eligible} />
+    <Details label="Pick details" testId="pick-details">
+      <p className="text-sm text-muted-foreground">
+        An observed relationship, not a cause: how often eligible claims were validated in games where the winner pick
+        was correct, against games where it missed.
+      </p>
+      <dl className="grid grid-cols-2 gap-4">
+        <LabelledRate label="Correct-pick games" counts={held.correct} testId="held-correct" />
+        <LabelledRate label="Missed-pick games" counts={held.incorrect} testId="held-missed" />
+      </dl>
+      <p className="text-xs text-muted-foreground" data-testid="picks-left-out">
+        Left out of pick accuracy: {picks.no_pick.toLocaleString()} no-pick {picks.no_pick === 1 ? "game" : "games"} ·{" "}
+        {picks.undecided.toLocaleString()} {picks.undecided === 1 ? "tie" : "ties"} ·{" "}
+        {picks.unavailable.toLocaleString()} with pregame inputs unavailable.
+      </p>
+    </Details>
+  );
+}
+
+// ---------- 1b. Claim Trends ----------
+
+const TREND_GRID = "sm:grid-cols-[minmax(0,1.6fr)_repeat(3,minmax(5.5rem,1fr))_minmax(6.5rem,1fr)_1rem]";
+const SEASON_ONLY_GRID = "sm:grid-cols-[minmax(0,1fr)_8rem_1rem]";
+const DIRECTION_LABEL: Record<ChangeDirection, string> = { up: "Up", down: "Down", flat: "No change" };
+
+/**
+ * The four areas in one table: season rate, then the latest four closed
+ * regular-season weeks against the four before them. The selected area's
+ * outcome shares and weekly history sit together beneath it.
+ */
+function ClaimTrendsView({ data, area }: { data: SeasonResponse; area: string | null }) {
+  const { summary, weeks } = data;
+  const trend = validationTrend(weeks);
+  const ready = trend.status === "ready" ? trend : null;
+  const ranked = rankAreas(summary.areas);
+  const selected = area ? findArea(ranked, area) : null;
+  const selectedTrend = ready && selected ? (ready.areas.find((entry) => entry.area === selected.area) ?? null) : null;
+  const grid = ready ? TREND_GRID : SEASON_ONLY_GRID;
+  return (
+    <div className="space-y-4">
+      <section aria-labelledby="trend-heading" className={cn(SECTION_RULE, "space-y-2")} data-testid="validation-trend">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+          <h3 id="trend-heading" className="text-base font-semibold text-foreground">
+            Claim validation by area
+          </h3>
+          {ready && (
+            <p className="text-xs tabular-nums text-muted-foreground" data-testid="trend-ranges">
+              {weekRangeLabel(ready.earlier)} → {weekRangeLabel(ready.latest)}
+            </p>
+          )}
+        </div>
+        {trend.status === "unavailable" && (
+          <p className="text-sm text-muted-foreground" data-testid="trend-empty">
+            {trend.needed
+              ? `Not enough closed weeks to compare yet: ${weekRangeLabel(trend.needed)} must all be reported with every final game accounted for.`
+              : "Not enough closed weeks to compare yet: eight consecutive regular-season weeks are needed."}
+          </p>
+        )}
+        {ranked.length === 0 ? (
+          <Notice title="No eligible claims yet." detail="No football area has a validation rate to show." />
+        ) : (
+          <div className="overflow-hidden rounded-lg border border-border bg-card">
+            <div
+              className={cn(grid, "hidden gap-x-4 border-b border-border bg-muted/50 px-4 py-2 text-xs font-medium text-muted-foreground sm:grid")}
+              aria-hidden
+            >
+              <span>Area · lowest season rate first</span>
+              <span className="text-right">Season</span>
+              {ready && (
+                <>
+                  <span className="text-right">{weekRangeLabel(ready.earlier)}</span>
+                  <span className="text-right">{weekRangeLabel(ready.latest)}</span>
+                  <span className="text-right">Change</span>
+                </>
+              )}
+              <span />
+            </div>
+            <ul className="divide-y divide-border">
+              {ranked.map((counts) => (
+                <TrendRow
+                  key={counts.area}
+                  counts={counts}
+                  entry={ready?.areas.find((candidate) => candidate.area === counts.area) ?? null}
+                  earlierLabel={ready ? weekRangeLabel(ready.earlier) : null}
+                  latestLabel={ready ? weekRangeLabel(ready.latest) : null}
+                  grid={grid}
+                  selected={counts.area === selected?.area}
+                />
+              ))}
+            </ul>
+          </div>
+        )}
+      </section>
+
+      {selected ? (
+        <AreaPanel
+          counts={selected}
+          summary={summary}
+          weeks={weeks}
+          entry={selectedTrend}
+          earlierLabel={ready ? weekRangeLabel(ready.earlier) : null}
+          latestLabel={ready ? weekRangeLabel(ready.latest) : null}
+        />
+      ) : (
+        ranked.length > 0 && (
+          <p className="text-sm text-muted-foreground" data-testid="area-prompt">
+            Select an area to see what changed and its weekly history.
+          </p>
+        )
+      )}
+
+      <p className="border-t border-border pt-3 text-xs text-muted-foreground" data-testid="trend-note">
+        Rates are validated claims of eligible claims.{" "}
+        {ready &&
+          `Each range sums its four weeks. The latest week stays out until the next week appears and its final games are accounted for. ${coverageNote(ready.earlier)} ${coverageNote(ready.latest)} A change describes these ranges only. `}
+        {savedPregameEligible(summary) > 0 &&
+          `Season rates include ${savedPregameEligible(summary).toLocaleString()} saved-pregame claims. `}
+        Areas are ranked by rate only; a low rank alone does not establish statistical significance or call for a model
+        change.
+      </p>
+    </div>
+  );
+}
+
+function TrendCell({
+  label,
+  rate,
+  numerator,
+  denominator,
+  className,
+}: RateProps & { label: string; className?: string }) {
+  return (
+    <span className={cn("text-sm tabular-nums sm:text-right", className)}>
+      <span className="block text-[11px] text-muted-foreground sm:sr-only">{label}</span>
+      <span className="block font-medium text-foreground">{formatFraction(rate)}</span>
+      <span className="block text-xs text-muted-foreground">
+        {numerator.toLocaleString()}/{denominator.toLocaleString()}
+      </span>
     </span>
   );
 }
 
-const AREA_GRID = "sm:grid-cols-[minmax(13rem,1.2fr)_minmax(6rem,2fr)_auto]";
-
-function AreaComparison({
-  summary,
-  weeks,
+function TrendRow({
+  counts,
+  entry,
+  earlierLabel,
+  latestLabel,
+  grid,
   selected,
 }: {
-  summary: Summary;
-  weeks: SeasonWeek[];
-  selected: string | null;
+  counts: AreaCounts;
+  entry: AreaTrend | null;
+  earlierLabel: string | null;
+  latestLabel: string | null;
+  grid: string;
+  selected: boolean;
 }) {
-  const ranked = rankAreas(summary.areas);
+  const { area } = counts;
+  const change = entry ? formatChange(entry.changePoints) : null;
   return (
-    <section aria-labelledby="areas-heading" className="space-y-2">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-        <h3 id="areas-heading" className="text-base font-semibold text-foreground">
-          Football areas
-        </h3>
-        <p className="text-xs text-muted-foreground">Claims validated · lowest rate first</p>
-      </div>
-      {ranked.length === 0 ? (
-        <Notice title="No eligible claims yet." detail="No football area has a validation rate to show." />
-      ) : (
-        <ul className="overflow-hidden rounded-lg border border-border bg-card">
-          {ranked.map((counts) => {
-            const { area } = counts;
-            const isSelected = area === selected;
-            return (
-              <li key={area} className="border-b border-border last:border-b-0">
-                <Link
-                  to={previewHref({ area: isSelected ? null : area })}
-                  aria-expanded={isSelected}
-                  data-testid={`area-row-${areaSlug(area)}`}
-                  className={cn(
-                    AREA_GRID,
-                    "grid min-h-[44px] grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 px-4 py-2.5 hover:bg-muted/40 sm:py-3",
-                    isSelected && "bg-muted/40",
-                    LINK_FOCUS,
-                  )}
-                >
-                  <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-medium text-foreground">
-                    {area}
-                    {isSelected && (
-                      <span className="rounded-full border border-border px-1.5 text-[11px] font-normal text-muted-foreground">
-                        Selected
-                      </span>
-                    )}
-                  </span>
-                  <span className="flex items-center gap-2 tabular-nums sm:order-3">
-                    <span className="text-base font-semibold text-foreground sm:w-14 sm:text-right">
-                      {formatFraction(counts.validation_rate)}
-                    </span>
-                    <span className="text-xs text-muted-foreground sm:w-20 sm:text-right">
-                      {counts.validated.toLocaleString()}/{counts.eligible.toLocaleString()}
-                    </span>
-                    <ChevronDown
-                      className={cn("h-4 w-4 text-muted-foreground transition-transform", isSelected && "rotate-180")}
-                      aria-hidden
-                    />
-                  </span>
-                  <span className="col-span-2 sm:order-2 sm:col-span-1">
-                    <RateBar rate={counts.validation_rate} />
-                  </span>
-                </Link>
-                {isSelected && <AreaDetail counts={counts} summary={summary} weeks={weeks} />}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      <SavedPregameNote count={savedPregameEligible(summary)}>
-        Select an area to see what happened. Rates are validated claims of eligible claims, ranked by rate only; a low
-        rank alone does not establish statistical significance or call for a model change.
-      </SavedPregameNote>
-    </section>
+    <li data-testid={`trend-row-${areaSlug(area)}`}>
+      <Link
+        to={previewHref({ view: "trends", area: selected ? null : area })}
+        aria-expanded={selected}
+        data-testid={`area-row-${areaSlug(area)}`}
+        className={cn(
+          grid,
+          "grid min-h-[44px] grid-cols-3 items-center gap-x-3 gap-y-1.5 px-4 py-2.5 hover:bg-muted/40 sm:gap-x-4",
+          selected && "bg-muted/50",
+          LINK_FOCUS,
+        )}
+      >
+        <span className="col-span-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-medium text-foreground sm:order-1 sm:col-span-1">
+          {area}
+          {entry?.largestDrop && (
+            <span className="rounded-sm border border-accent-warm/50 bg-accent-warm/15 px-1.5 text-[11px] font-medium text-accent-warm-foreground">
+              Largest drop
+            </span>
+          )}
+          {selected && (
+            <span className="rounded-sm border border-border px-1.5 text-[11px] font-normal text-muted-foreground">
+              Selected
+            </span>
+          )}
+        </span>
+        {change && (
+          <span
+            className="flex flex-wrap items-baseline justify-end gap-x-1.5 text-sm tabular-nums sm:order-5"
+            data-testid="trend-change"
+          >
+            <span className="sr-only">Change</span>
+            <span className={cn("text-foreground", entry?.largestDrop ? "font-semibold" : "font-medium")}>{change.text}</span>
+            {change.direction && <span className="text-xs text-muted-foreground">{DIRECTION_LABEL[change.direction]}</span>}
+          </span>
+        )}
+        <TrendCell label="Season" {...claimRate(counts)} className={cn("sm:order-2", !entry && "text-right")} />
+        {entry && earlierLabel && latestLabel && (
+          <>
+            <TrendCell
+              label={earlierLabel}
+              rate={entry.earlier.rate}
+              numerator={entry.earlier.validated}
+              denominator={entry.earlier.eligible}
+              className="sm:order-3"
+            />
+            <TrendCell
+              label={latestLabel}
+              rate={entry.latest.rate}
+              numerator={entry.latest.validated}
+              denominator={entry.latest.eligible}
+              className="sm:order-4"
+            />
+          </>
+        )}
+        <ChevronDown
+          className={cn("hidden h-4 w-4 text-muted-foreground transition-transform sm:order-6 sm:block", selected && "rotate-180")}
+          aria-hidden
+        />
+      </Link>
+    </li>
   );
 }
 
-function AreaDetail({ counts, summary, weeks }: { counts: AreaCounts; summary: Summary; weeks: SeasonWeek[] }) {
+/** The selected area: what changed between the two ranges, then its weekly history. */
+function AreaPanel({
+  counts,
+  summary,
+  weeks,
+  entry,
+  earlierLabel,
+  latestLabel,
+}: {
+  counts: AreaCounts;
+  summary: Summary;
+  weeks: SeasonWeek[];
+  entry: AreaTrend | null;
+  earlierLabel: string | null;
+  latestLabel: string | null;
+}) {
   const { area } = counts;
-  const { lowest, gradedWeeks } = lowestWeekCount(weeks, area);
-  const share = (count: number) => `${formatFraction(shareOf(count, counts.eligible))} of eligible`;
   return (
     <div
       role="region"
       aria-label={`${area} detail`}
       data-testid="area-detail"
-      className="space-y-4 border-t border-border bg-muted/20 px-4 py-4"
+      className="rounded-lg border border-l-2 border-border border-l-foreground/40 bg-muted/40 px-4 py-4 sm:mx-3"
     >
-      <dl className="grid grid-cols-3 gap-3">
-        <OutcomeCount grade="validated" count={counts.validated} share={share(counts.validated)} />
-        <OutcomeCount grade="not_validated" count={counts.not_validated} share={share(counts.not_validated)} />
-        <OutcomeCount grade="neutral_mixed" count={counts.neutral_mixed} share={share(counts.neutral_mixed)} />
+      <h3 className="text-base font-semibold text-foreground">{area}</h3>
+      <div className="mt-3 grid gap-x-8 gap-y-5 lg:grid-cols-2">
+        {entry && earlierLabel && latestLabel ? (
+          <WhatChanged entry={entry} earlierLabel={earlierLabel} latestLabel={latestLabel} />
+        ) : (
+          <section className="space-y-2" data-testid="what-changed">
+            <h4 className={KICKER}>What changed?</h4>
+            <p className="text-sm text-muted-foreground">Not enough closed weeks to compare two ranges yet.</p>
+          </section>
+        )}
+        <WeeklyHistory counts={counts} summary={summary} weeks={weeks} />
+      </div>
+    </div>
+  );
+}
+
+type OutcomeKey = ReturnType<typeof outcomeBreakdown>[number]["key"];
+
+/** Neutral tones only; the legend swatches and the figures carry the meaning. */
+const SHARE_TONE: Record<OutcomeKey, string> = {
+  validated: "bg-foreground/75",
+  not_validated: "bg-foreground/40",
+  neutral_mixed: "bg-foreground/15",
+};
+
+const OUTCOME_GRID =
+  "grid grid-cols-[minmax(0,1fr)_4.75rem_4.75rem_4.25rem] items-baseline gap-x-2 sm:grid-cols-[minmax(0,1fr)_5.5rem_5.5rem_5rem] sm:gap-x-3";
+
+interface OutcomeShare {
+  key: OutcomeKey;
+  label: string;
+  count: number;
+  /** Count over the period's eligible claims; null when nothing was eligible. */
+  share: number | null;
+}
+
+/** One period's eligible claims split into validated, missed and neutral/mixed shares. */
+function ShareBar({ period, label, eligible, shares }: { period: string; label: string; eligible: number; shares: OutcomeShare[] }) {
+  const description =
+    eligible > 0
+      ? `${label}: ${shares.map((share) => `${share.count.toLocaleString()} ${share.label.toLowerCase()}`).join(", ")} of ${eligible.toLocaleString()} eligible claims`
+      : `${label}: no eligible claims`;
+  return (
+    <div className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-center gap-x-3">
+      <span className="text-xs tabular-nums text-muted-foreground" aria-hidden>
+        {label}
+      </span>
+      <div
+        role="img"
+        aria-label={description}
+        data-testid={`share-bar-${period}`}
+        className="flex h-3 gap-px overflow-hidden rounded-sm border border-border bg-card"
+      >
+        {shares.map(
+          (share) =>
+            share.share !== null && (
+              <span
+                key={share.key}
+                data-outcome={share.key}
+                className={cn("h-full", SHARE_TONE[share.key])}
+                style={{ width: `${share.share * 100}%` }}
+              />
+            ),
+        )}
+      </div>
+    </div>
+  );
+}
+
+function OutcomeCell({ label, rate, count, eligible }: { label: string; rate: number | null; count: number; eligible: number }) {
+  return (
+    <span className="text-right tabular-nums">
+      <span className="sr-only">{label} </span>
+      {rate === null ? (
+        <span className="text-foreground">—</span>
+      ) : (
+        <>
+          <span className="block font-medium text-foreground">{formatFraction(rate)}</span>
+          <span className="block text-xs text-muted-foreground">
+            {count.toLocaleString()}/{eligible.toLocaleString()}
+          </span>
+        </>
+      )}
+    </span>
+  );
+}
+
+function WhatChanged({ entry, earlierLabel, latestLabel }: { entry: AreaTrend; earlierLabel: string; latestLabel: string }) {
+  const outcomes = outcomeBreakdown(entry);
+  const movementSummary = outcomeMovementSummary(entry);
+  return (
+    <section aria-labelledby="what-changed-heading" className="space-y-3" data-testid="what-changed">
+      <h4 id="what-changed-heading" className={KICKER}>
+        What changed?
+      </h4>
+      {movementSummary && <p className="text-sm text-foreground">{movementSummary}</p>}
+      <div className="space-y-1.5">
+        <ShareBar
+          period="earlier"
+          label={earlierLabel}
+          eligible={entry.earlier.eligible}
+          shares={outcomes.map((o) => ({ key: o.key, label: o.label, count: o.earlierCount, share: o.earlierRate }))}
+        />
+        <ShareBar
+          period="latest"
+          label={latestLabel}
+          eligible={entry.latest.eligible}
+          shares={outcomes.map((o) => ({ key: o.key, label: o.label, count: o.latestCount, share: o.latestRate }))}
+        />
+      </div>
+      <div className="divide-y divide-border border-y border-border text-sm">
+        <div className={cn(OUTCOME_GRID, "py-1.5 text-[11px] text-muted-foreground")} aria-hidden>
+          <span>Share of eligible</span>
+          <span className="text-right">{earlierLabel}</span>
+          <span className="text-right">{latestLabel}</span>
+          <span className="text-right">Change</span>
+        </div>
+        {outcomes.map((outcome) => {
+          const movement = formatChange(outcome.changePoints);
+          return (
+            <div key={outcome.key} className={cn(OUTCOME_GRID, "py-1.5")} data-testid={`trend-outcome-${outcome.key}`}>
+              <span className="flex items-center gap-1.5 font-medium text-foreground">
+                <span className={cn("h-2.5 w-2.5 shrink-0 rounded-[2px] border border-border", SHARE_TONE[outcome.key])} aria-hidden />
+                {outcome.label}
+              </span>
+              <OutcomeCell label={earlierLabel} rate={outcome.earlierRate} count={outcome.earlierCount} eligible={entry.earlier.eligible} />
+              <OutcomeCell label={latestLabel} rate={outcome.latestRate} count={outcome.latestCount} eligible={entry.latest.eligible} />
+              <span className="text-right tabular-nums" data-testid="outcome-change">
+                <span className="sr-only">Change </span>
+                <span className="block text-foreground">{movement.text}</span>
+                {movement.direction && (
+                  <span className="block text-xs text-muted-foreground">{DIRECTION_LABEL[movement.direction]}</span>
+                )}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        All three outcomes use the same eligible claims denominator. The counts describe the arithmetic, not a cause.
+      </p>
+    </section>
+  );
+}
+
+const SEASON_OUTCOMES: ReadonlyArray<{ key: OutcomeKey; label: string }> = [
+  { key: "validated", label: "Validated" },
+  { key: "not_validated", label: "Missed" },
+  { key: "neutral_mixed", label: "Neutral / mixed" },
+];
+
+function WeeklyHistory({ counts, summary, weeks }: { counts: AreaCounts; summary: Summary; weeks: SeasonWeek[] }) {
+  const { area } = counts;
+  const { lowest, gradedWeeks } = lowestWeekCount(weeks, area);
+  return (
+    <section aria-labelledby="weekly-history-heading" className="space-y-3" data-testid="weekly-history">
+      <h4 id="weekly-history-heading" className={KICKER}>
+        Weekly history
+      </h4>
+      <dl className="grid grid-cols-3 divide-x divide-border border-y border-border py-2">
+        {SEASON_OUTCOMES.map(({ key, label }) => (
+          <div key={key} className="px-3 first:pl-0" data-testid={`outcome-${key}`}>
+            <dt className="text-xs text-muted-foreground">{label}</dt>
+            <dd>
+              <span className="block text-lg font-semibold tabular-nums text-foreground">{counts[key].toLocaleString()}</span>
+              <span className="block text-xs tabular-nums text-muted-foreground">
+                {formatFraction(shareOf(counts[key], counts.eligible))} of season eligible
+              </span>
+            </dd>
+          </div>
+        ))}
       </dl>
       <div className="space-y-0.5">
         <p className="text-sm text-foreground" data-testid="area-lowest-weeks">
@@ -767,17 +1069,14 @@ function AreaDetail({ counts, summary, weeks }: { counts: AreaCounts; summary: S
         </p>
         <SavedPregameNote count={savedPregameEligible(summary, area)} />
       </div>
-      <div className="space-y-1.5">
-        <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{area} by week</h4>
-        <ul className="overflow-hidden rounded-md border border-border bg-card">
-          {areaByWeek(weeks, area).map((result) => (
-            <li key={weekKey(weekRef(result.week))} className="border-b border-border last:border-b-0">
-              <AreaWeekRow area={area} result={result} />
-            </li>
-          ))}
-        </ul>
-      </div>
-    </div>
+      <ul className="divide-y divide-border overflow-hidden rounded-md border border-border bg-card">
+        {areaByWeek(weeks, area).map((result) => (
+          <li key={weekKey(weekRef(result.week))}>
+            <AreaWeekRow area={area} result={result} />
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -827,7 +1126,7 @@ const WEEK_GRID =
 
 function WeekList({ weeks }: { weeks: SeasonWeek[] }) {
   return (
-    <section aria-labelledby="weeks-heading" className="space-y-2">
+    <section aria-labelledby="weeks-heading" className={cn(SECTION_RULE, "min-w-0 space-y-2")}>
       <div>
         <h3 id="weeks-heading" className="text-base font-semibold text-foreground">
           Weeks
@@ -838,7 +1137,7 @@ function WeekList({ weeks }: { weeks: SeasonWeek[] }) {
       </div>
       <div className="overflow-hidden rounded-lg border border-border bg-card">
         <div
-          className={cn(WEEK_GRID, "hidden border-b border-border px-4 py-2 text-xs font-medium text-muted-foreground sm:grid")}
+          className={cn(WEEK_GRID, "hidden border-b border-border bg-muted/50 px-4 py-2 text-xs font-medium text-muted-foreground sm:grid")}
           aria-hidden
         >
           <span>Week</span>
@@ -875,15 +1174,9 @@ function CoverageSource({ source, count }: { source: EvidenceSource; count: numb
 
 function DataDetails({ data }: { data: SeasonResponse }) {
   const { summary } = data;
-  const split = summary.by_evidence;
   const through = formatGameDate(data.through_date);
   return (
     <Details label="Data details" testId="data-details">
-      <dl className="grid gap-3 sm:grid-cols-3">
-        <CoverageSource source="saved_pregame" count={split.saved_pregame.games} />
-        <CoverageSource source="reconstructed" count={split.reconstructed.games} />
-        <CoverageSource source="unavailable" count={split.unavailable.games} />
-      </dl>
       <ul className="list-disc space-y-1 pl-4 text-xs text-muted-foreground">
         <li>
           Read from the development API candidate, read-only. Reconstructed results were rebuilt after the games and

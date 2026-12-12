@@ -9,6 +9,7 @@ import {
   formatFraction,
   previewHref,
   rankAreas,
+  reportView,
   weekFromParams,
 } from "@/lib/claim-health-preview";
 import { formatChange, outcomeBreakdown, outcomeMovementSummary, validationTrend } from "@/lib/claim-health-trend";
@@ -304,6 +305,21 @@ describe("2026 report display rules", () => {
     );
   });
 
+  it("season addresses: Overview is the bare report, Claim Trends carries view=trends, and an area link is Claim Trends", () => {
+    expect(previewHref()).toBe("/admin/claim-health?report=2026");
+    expect(previewHref({ view: "overview" })).toBe("/admin/claim-health?report=2026");
+    expect(previewHref({ view: "trends" })).toBe("/admin/claim-health?report=2026&view=trends");
+    expect(previewHref({ area: DISRUPTION })).toBe("/admin/claim-health?report=2026&view=trends&area=disruption-and-turnovers");
+    expect(previewHref({ week: { phase: "regular", label: "Week 13" }, area: DISRUPTION, view: "trends" })).toBe(
+      "/admin/claim-health?report=2026&week=13&area=disruption-and-turnovers",
+    );
+    expect(reportView(new URLSearchParams("report=2026"))).toBe("overview");
+    expect(reportView(new URLSearchParams("report=2026&view=trends"))).toBe("trends");
+    expect(reportView(new URLSearchParams("report=2026&area=disruption-and-turnovers"))).toBe("trends");
+    expect(reportView(new URLSearchParams("report=2026&area=anything-else"))).toBe("overview");
+    expect(reportView(new URLSearchParams("report=2026&view=other"))).toBe("overview");
+  });
+
   it("reads a week from the address with phase as part of its identity", () => {
     expect(weekFromParams(new URLSearchParams("week=13"), WEEKS)).toEqual({ phase: "regular", label: "Week 13" });
     expect(weekFromParams(new URLSearchParams("week=99"), WEEKS)).toBeNull();
@@ -453,19 +469,40 @@ describe("2026 report request states", () => {
 // ---------- Screens ----------
 
 describe("2026 report screens", () => {
-  it("season page shows the server figures: 61.8% of 123 decided picks, 178 of 194 finals graded", async () => {
+  it("Overview scoreboard shows the server figures with pick provenance beside the accuracy", async () => {
     renderPreview("/admin/claim-health?report=2026");
     const record = await screen.findByTestId("pick-record");
     expect(within(record).getByText("61.8%")).toBeInTheDocument();
-    expect(within(record).getByText("76 correct of 123 decided picks")).toBeInTheDocument();
-    expect(screen.getByTestId("coverage-line")).toHaveTextContent("178 of 194 finals graded · 176 reconstructed · 2 saved pregame");
+    expect(record).toHaveTextContent("76 of 123 decided picks · all reconstructed");
+    const coverage = screen.getByTestId("coverage-line");
+    expect(coverage).toHaveTextContent("178/194");
+    expect(coverage).toHaveTextContent("176 reconstructed · 2 saved pregame");
     expect(screen.getByTestId("coverage-pending")).toHaveTextContent("2 pending final");
+    const claims = SEASON_SUMMARY.claims;
+    expect(screen.getByTestId("claim-validation")).toHaveTextContent(
+      `${claims.validated.toLocaleString()} of ${claims.eligible.toLocaleString()} eligible claims`,
+    );
     expect(screen.getByTestId("through-date")).toHaveTextContent("Through Dec 10, 2026");
     expect(screen.getByText(/Dev API preview/)).toBeInTheDocument();
   });
 
-  it("lists the four areas before the weeks, lowest rate first", async () => {
+  it("Overview leads with the weeks, keeps evidence coverage beside them and leaves the areas to Claim Trends", async () => {
     renderPreview("/admin/claim-health?report=2026");
+    const week = await screen.findByTestId("week-row-regular-week-13");
+    expect(week).toHaveAttribute("href", "/admin/claim-health?report=2026&week=13");
+    const coverage = screen.getByTestId("evidence-coverage");
+    const split = SEASON_SUMMARY.by_evidence;
+    expect(coverage).toHaveTextContent(`Saved pregame${split.saved_pregame.games.toLocaleString()} game`);
+    expect(coverage).toHaveTextContent(`Reconstructed${split.reconstructed.games.toLocaleString()} game`);
+    expect(coverage).toHaveTextContent("Pregame inputs unavailable");
+    expect(week.compareDocumentPosition(coverage) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByTestId(/^area-row-/)).not.toBeInTheDocument();
+    expect(screen.getByTestId("view-overview")).toHaveAttribute("aria-current", "page");
+    expect(screen.getByTestId("view-trends")).toHaveAttribute("href", "/admin/claim-health?report=2026&view=trends");
+  });
+
+  it("Claim Trends lists the four areas lowest season rate first, with none opened by default", async () => {
+    renderPreview("/admin/claim-health?report=2026&view=trends");
     const rows = await screen.findAllByTestId(/^area-row-/);
     expect(rows.map((row) => row.getAttribute("data-testid"))).toEqual([
       "area-row-disruption-and-turnovers",
@@ -473,8 +510,10 @@ describe("2026 report screens", () => {
       "area-row-defensive-control",
       "area-row-scoring-efficiency",
     ]);
-    const firstWeek = screen.getByTestId("week-row-regular-week-1");
-    expect(rows[3].compareDocumentPosition(firstWeek) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByTestId("view-trends")).toHaveAttribute("aria-current", "page");
+    expect(screen.queryByTestId("area-detail")).not.toBeInTheDocument();
+    expect(screen.getByTestId("area-prompt")).toBeInTheDocument();
+    expect(screen.queryByTestId(/^week-row-/)).not.toBeInTheDocument();
   });
 
   it("Week 1 keeps its null rates as em dashes", async () => {
@@ -518,6 +557,8 @@ describe("2026 report screens", () => {
     expect(await screen.findByTestId("week-area")).toBeInTheDocument();
     await user.click(screen.getByRole("link", { name: "Season" }));
     expect(await screen.findByTestId("area-detail")).toBeInTheDocument();
+    expect(screen.getByTestId("location")).toHaveTextContent("report=2026&view=trends&area=disruption-and-turnovers");
+    expect(screen.getByTestId("view-trends")).toHaveAttribute("aria-current", "page");
   });
 
   it("Week 13 lists DAL at SEA as reconstructed with a missed pick and 6 of 32", async () => {
@@ -656,29 +697,60 @@ describe("claim validation trend", () => {
     expect(outcomeMovementSummary(unavailable)).toBeNull();
   });
 
-  it("opens outcome details independently without requesting week or game data", async () => {
+  it("selecting an area shows What changed? with period bars matching the exact counts, without week or game requests", async () => {
     override = () => ({ status: 200, body: { ...SEASON_BODY, weeks: TREND_WEEKS } });
-    renderPreview("/admin/claim-health?report=2026");
-    const row = await screen.findByTestId("trend-row-disruption-and-turnovers");
-    const disclosure = within(row).getByText("What changed?").closest("details");
-    expect(disclosure).not.toHaveAttribute("open");
-    expect(screen.getAllByText("What changed?")).toHaveLength(4);
+    renderPreview("/admin/claim-health?report=2026&view=trends");
+    const row = await screen.findByTestId("area-row-disruption-and-turnovers");
+    expect(screen.queryByTestId("what-changed")).not.toBeInTheDocument();
     const requestCount = requests.length;
-    await userEvent.click(within(row).getByText("What changed?"));
-    expect(disclosure).toHaveAttribute("open");
-    expect(row).toHaveTextContent("Neutral / mixed rose more than misses.");
-    const missed = within(row).getByTestId("trend-outcome-not_validated");
-    expect(missed).toHaveTextContent("Weeks 6–935.3% 128/363");
-    expect(missed).toHaveTextContent("Weeks 10–1335.7% 124/347");
-    expect(missed).toHaveTextContent("+0.5 ppUp");
-    const neutral = within(row).getByTestId("trend-outcome-neutral_mixed");
-    expect(neutral).toHaveTextContent("21.8% 79/363");
-    expect(neutral).toHaveTextContent("26.8% 93/347");
-    expect(neutral).toHaveTextContent("+5.0 ppUp");
+    await userEvent.click(row);
+    expect(screen.getByTestId("location")).toHaveTextContent("report=2026&view=trends&area=disruption-and-turnovers");
+    const panel = await screen.findByTestId("area-detail");
+    const changed = within(panel).getByTestId("what-changed");
+    expect(changed).toHaveTextContent("Neutral / mixed rose more than misses.");
+
+    const widths = (period: string) =>
+      Array.from(within(changed).getByTestId(`share-bar-${period}`).children).map((segment) => [
+        segment.getAttribute("data-outcome"),
+        (segment as HTMLElement).style.width,
+      ]);
+    expect(widths("earlier")).toEqual([
+      ["validated", `${(156 / 363) * 100}%`],
+      ["not_validated", `${(128 / 363) * 100}%`],
+      ["neutral_mixed", `${(79 / 363) * 100}%`],
+    ]);
+    expect(widths("latest")).toEqual([
+      ["validated", `${(130 / 347) * 100}%`],
+      ["not_validated", `${(124 / 347) * 100}%`],
+      ["neutral_mixed", `${(93 / 347) * 100}%`],
+    ]);
+    expect(within(changed).getByTestId("share-bar-earlier")).toHaveAccessibleName(
+      "Weeks 6–9: 156 validated, 128 missed, 79 neutral / mixed of 363 eligible claims",
+    );
+
+    const validated = within(changed).getByTestId("trend-outcome-validated");
+    expect(validated).toHaveTextContent("43.0%156/363");
+    expect(validated).toHaveTextContent("37.5%130/347");
+    const missed = within(changed).getByTestId("trend-outcome-not_validated");
+    expect(missed).toHaveTextContent("35.3%128/363");
+    expect(missed).toHaveTextContent("35.7%124/347");
+    expect(within(missed).getByTestId("outcome-change")).toHaveTextContent("+0.5 ppUp");
+    const neutral = within(changed).getByTestId("trend-outcome-neutral_mixed");
+    expect(neutral).toHaveTextContent("21.8%79/363");
+    expect(neutral).toHaveTextContent("26.8%93/347");
+    expect(within(neutral).getByTestId("outcome-change")).toHaveTextContent("+5.0 ppUp");
+
+    expect(within(panel).getByTestId("weekly-history")).toBeInTheDocument();
+    expect(within(panel).getByTestId("area-week-regular-week-13")).toHaveAttribute(
+      "href",
+      "/admin/claim-health?report=2026&week=13&area=disruption-and-turnovers",
+    );
     expect(requests).toHaveLength(requestCount);
     expect(requests.every(({ url }) => !url.searchParams.has("week") && !url.searchParams.has("game_id"))).toBe(true);
-    await userEvent.click(within(row).getByText("What changed?"));
-    expect(disclosure).not.toHaveAttribute("open");
+
+    await userEvent.click(screen.getByTestId("area-row-disruption-and-turnovers"));
+    expect(screen.queryByTestId("area-detail")).not.toBeInTheDocument();
+    expect(screen.getByTestId("location")).toHaveTextContent("report=2026&view=trends");
   });
 
   it("sums validated and eligible claims across Weeks 6–9 and 10–13 instead of averaging weekly rates", () => {
@@ -747,33 +819,35 @@ describe("claim validation trend", () => {
     expect(formatChange(0.01)).toEqual({ text: "0.0 pp", direction: "flat" });
   });
 
-  it("season page shows both ranges, the area figures and saved-pregame coverage above Football areas", async () => {
+  it("Claim Trends shows the two ranges once, aligned area figures, one largest-drop marker and saved-pregame coverage", async () => {
     override = (url) =>
       url.searchParams.has("week") || url.searchParams.has("game_id")
         ? undefined
         : { status: 200, body: { ...SEASON_BODY, weeks: TREND_WEEKS } };
-    renderPreview("/admin/claim-health?report=2026");
+    renderPreview("/admin/claim-health?report=2026&view=trends");
     const section = await screen.findByTestId("validation-trend");
     expect(screen.getByTestId("trend-ranges")).toHaveTextContent("Weeks 6–9 → Weeks 10–13");
     const row = within(section).getByTestId("trend-row-disruption-and-turnovers");
-    expect(row).toHaveTextContent("Weeks 6–943.0% 156/363");
-    expect(row).toHaveTextContent("Weeks 10–1337.5% 130/347");
+    expect(row).toHaveTextContent("Weeks 6–943.0%156/363");
+    expect(row).toHaveTextContent("Weeks 10–1337.5%130/347");
+    expect(row).toHaveTextContent("Season39.9%440/1,103");
     expect(within(row).getByTestId("trend-change")).toHaveTextContent("−5.5 ppDown");
+    expect(within(section).getAllByText("Largest drop")).toHaveLength(1);
     expect(row).toHaveTextContent("Largest drop");
-    expect(within(row).getByRole("link", { name: DISRUPTION })).toHaveAttribute(
+    expect(within(row).getByRole("link")).toHaveAttribute(
       "href",
-      "/admin/claim-health?report=2026&area=disruption-and-turnovers",
+      "/admin/claim-health?report=2026&view=trends&area=disruption-and-turnovers",
     );
     const note = screen.getByTestId("trend-note");
     expect(note).toHaveTextContent("Weeks 6–9 are based on reconstructed grades.");
     expect(note).toHaveTextContent("Weeks 10–13 include 1 saved-pregame of 56 graded games.");
-    const firstArea = screen.getAllByTestId(/^area-row-/)[0];
-    expect(section.compareDocumentPosition(firstArea) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("season page says so when eight closed weeks are not available", async () => {
-    renderPreview("/admin/claim-health?report=2026");
+  it("Claim Trends says so when eight closed weeks are not available and still lists season rates", async () => {
+    renderPreview("/admin/claim-health?report=2026&view=trends");
     expect(await screen.findByTestId("trend-empty")).toHaveTextContent("Weeks 6–13 must all be reported");
     expect(screen.queryByTestId("trend-ranges")).not.toBeInTheDocument();
+    expect(screen.getByTestId("trend-row-disruption-and-turnovers")).toHaveTextContent("Season");
+    expect(screen.queryByTestId("trend-change")).not.toBeInTheDocument();
   });
 });

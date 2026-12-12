@@ -158,9 +158,24 @@ export function formatCaptureTime(iso: string | null | undefined): string | null
 
 export const PREVIEW_REPORT = "2026";
 
-/** Address of a report level. The full stored game_id is used for games; the selected area travels with it. */
-export function previewHref(target: { week?: WeekRef; gameId?: string; area?: string | null } = {}): string {
+/** The two season-level views. Weeks and games sit below them. */
+export type ReportView = "overview" | "trends";
+
+/** The season view an address names. A selected area belongs to Claim Trends, so older area links still open it. */
+export function reportView(params: URLSearchParams): ReportView {
+  return params.get("view") === "trends" || areaFromSlug(params.get("area")) ? "trends" : "overview";
+}
+
+/**
+ * Address of a report level. The full stored game_id is used for games; the
+ * selected area travels with it. A season address with an area is Claim Trends.
+ */
+export function previewHref(
+  target: { week?: WeekRef; gameId?: string; area?: string | null; view?: ReportView } = {},
+): string {
   const params = new URLSearchParams({ report: PREVIEW_REPORT });
+  const seasonLevel = !target.week && !target.gameId;
+  if (seasonLevel && (target.view === "trends" || target.area)) params.set("view", "trends");
   if (target.week) {
     const number = regularWeekNumber(target.week);
     if (number) {
