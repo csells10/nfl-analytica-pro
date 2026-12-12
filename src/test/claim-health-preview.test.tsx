@@ -480,7 +480,7 @@ describe("2026 report screens", () => {
     expect(screen.getByTestId("coverage-pending")).toHaveTextContent("2 pending final");
     const claims = SEASON_SUMMARY.claims;
     expect(screen.getByTestId("claim-validation")).toHaveTextContent(
-      `${claims.validated.toLocaleString()} of ${claims.eligible.toLocaleString()} eligible claims`,
+      `${claims.validated.toLocaleString()} of ${claims.eligible.toLocaleString()} claims we could grade`,
     );
     expect(screen.getByTestId("through-date")).toHaveTextContent("Through Dec 10, 2026");
     expect(screen.getByText(/Dev API preview/)).toBeInTheDocument();
@@ -531,7 +531,7 @@ describe("2026 report screens", () => {
     expect(screen.getByTestId("held-correct")).toHaveTextContent("1,460/2,340");
     expect(screen.getByTestId("held-missed")).toHaveTextContent("520/1,410");
     await user.click(screen.getByRole("button", { name: "Data details" }));
-    expect(screen.getByTestId("results-saved_pregame")).toHaveTextContent("15 of 57 eligible claims");
+    expect(screen.getByTestId("results-saved_pregame")).toHaveTextContent("15 of 57 claims we could grade");
     expect(screen.getByTestId("results-reconstructed")).toHaveTextContent("76 of 123 decided picks");
   });
 
@@ -543,7 +543,7 @@ describe("2026 report screens", () => {
     expect(within(detail).getByTestId("outcome-not_validated")).toHaveTextContent("410");
     expect(within(detail).getByTestId("outcome-neutral_mixed")).toHaveTextContent("253");
     expect(within(detail).getByTestId("area-lowest-weeks")).toHaveTextContent("Lowest-rated area in 2 of 2 graded weeks.");
-    expect(within(detail).getByTestId("area-week-regular-week-1")).toHaveTextContent("No eligible claims");
+    expect(within(detail).getByTestId("area-week-regular-week-1")).toHaveTextContent("No claims could be graded");
 
     await user.click(within(detail).getByTestId("area-week-regular-week-13"));
     expect(await screen.findByTestId("week-overall")).toHaveTextContent("24 of 64 eligible claims · all areas");

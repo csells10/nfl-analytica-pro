@@ -372,7 +372,7 @@ function SourceResults({ source, summary }: { source: "saved_pregame" | "reconst
         <Figure
           label="Claim validation"
           value={formatFraction(claims.validation_rate)}
-          detail={`${claims.validated.toLocaleString()} of ${claims.eligible.toLocaleString()} eligible claims`}
+          detail={`${claims.validated.toLocaleString()} of ${claims.eligible.toLocaleString()} claims we could grade`}
         />
         <Figure
           label="Pick accuracy"
@@ -611,7 +611,7 @@ function Scoreboard({ summary }: { summary: Summary }) {
         <span className="text-foreground">
           {claims.validated.toLocaleString()} of {claims.eligible.toLocaleString()}
         </span>{" "}
-        eligible claims
+        claims we could grade
       </ScoreCell>
       <ScoreCell
         label="Finals graded"
@@ -692,7 +692,7 @@ function PickDetails({ summary }: { summary: Summary }) {
   return (
     <Details label="Pick details" testId="pick-details">
       <p className="text-sm text-muted-foreground">
-        An observed relationship, not a cause: how often eligible claims were validated in games where the winner pick
+        An observed relationship, not a cause: how often claims we could grade were validated in games where the winner pick
         was correct, against games where it missed.
       </p>
       <dl className="grid grid-cols-2 gap-4">
@@ -748,7 +748,7 @@ function ClaimTrendsView({ data, area }: { data: SeasonResponse; area: string | 
           </p>
         )}
         {ranked.length === 0 ? (
-          <Notice title="No eligible claims yet." detail="No football area has a validation rate to show." />
+          <Notice title="No claims could be graded yet." detail="No football area has a validation rate to show." />
         ) : (
           <div className="overflow-hidden rounded-lg border border-border bg-card">
             <div
@@ -801,7 +801,7 @@ function ClaimTrendsView({ data, area }: { data: SeasonResponse; area: string | 
       )}
 
       <p className="border-t border-border pt-3 text-xs text-muted-foreground" data-testid="trend-note">
-        Rates are validated claims of eligible claims.{" "}
+        Rates are validated claims out of the claims we could grade.{" "}
         {ready &&
           `Each range sums its four weeks. The latest week stays out until the next week appears and its final games are accounted for. ${coverageNote(ready.earlier)} ${coverageNote(ready.latest)} A change describes these ranges only. `}
         {savedPregameEligible(summary) > 0 &&
@@ -1128,7 +1128,7 @@ function WeeklyHistory({ counts, summary, weeks }: { counts: AreaCounts; summary
             <dd>
               <span className="block text-lg font-semibold tabular-nums text-foreground">{counts[key].toLocaleString()}</span>
               <span className="block text-xs tabular-nums text-muted-foreground">
-                {formatFraction(shareOf(counts[key], counts.eligible))} of season eligible
+                {formatFraction(shareOf(counts[key], counts.eligible))} of claims we could grade
               </span>
             </dd>
           </div>
@@ -1172,7 +1172,7 @@ function AreaWeekRow({ area, result }: { area: string; result: AreaWeekResult })
         {counts ? (
           <RateBar rate={counts.validation_rate} />
         ) : (
-          <span className="text-xs text-muted-foreground">No eligible claims</span>
+          <span className="text-xs text-muted-foreground">No claims could be graded</span>
         )}
         {lowestNote && (
           <span className="hidden text-[11px] leading-none text-muted-foreground sm:block">{lowestNote}</span>
@@ -1261,8 +1261,8 @@ function DataDetails({ data }: { data: SeasonResponse }) {
           are not a live track record.
         </li>
         <li>
-          Claim validation is validated claims divided by eligible claims. Neutral/mixed claims are eligible;
-          unavailable claims are not.
+          Claim validation is validated claims divided by the claims we could grade. Neutral/mixed claims count as
+          graded; unavailable claims do not.
         </li>
         <li>
           Winner-pick accuracy is correct picks divided by correct plus missed picks. Ties, no-pick games and games
