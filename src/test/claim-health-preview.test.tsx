@@ -11,6 +11,7 @@ import {
   rankAreas,
   weekFromParams,
 } from "@/lib/claim-health-preview";
+import { formatChange, validationTrend } from "@/lib/claim-health-trend";
 import {
   CLAIM_HEALTH_DEV_ORIGIN,
   isSeasonResponse,
@@ -578,5 +579,147 @@ describe("2026 report screens", () => {
     expect(saved).toHaveTextContent("Saved pregame");
     expect(saved).toHaveTextContent("No pick");
     expect(saved).toHaveTextContent("4/32");
+  });
+});
+
+// ---------- Claim validation trend ----------
+
+/** Splits a window total unevenly over four weeks, so averaging weekly rates would give a different answer. */
+function spread(total: number, shares: number[]): number[] {
+  const first = shares.map((share) => Math.floor(total * share));
+  return [...first, total - first.reduce((sum, value) => sum + value, 0)];
+}
+
+type WindowTotals = Record<string, [validated: number, eligible: number]>;
+
+function trendWeeks(firstWeek: number, totals: WindowTotals, savedPregameGraded = 0): SeasonWeek[] {
+  return [0, 1, 2, 3].map((index) => {
+    const areas = Object.entries(totals).map(([name, [validated, eligible]]) => {
+      const v = spread(validated, [0.05, 0.15, 0.3])[index];
+      const e = spread(eligible, [0.1, 0.2, 0.3])[index];
+      return area(name, v, e - v, 0);
+    });
+    const basic: BasicSummary = {
+      games: 15, finals: 15, graded: 14, pending_final: 0, pending_grading: 0, unavailable: 1,
+      claims: NO_CLAIMS, picks: picks(0, 0), areas,
+    };
+    const saved = index === 3 ? savedPregameGraded : 0;
+    return {
+      season_phase: "regular",
+      week_label: `Week ${firstWeek + index}`,
+      summary: summary(basic, {
+        by_evidence: { saved_pregame: { ...EMPTY, graded: saved }, reconstructed: basic, unavailable: EMPTY },
+      }),
+    };
+  });
+}
+
+// Recorded checkpoint, data through Dec 10: Weeks 6–9 against Weeks 10–13.
+const EARLIER: WindowTotals = { [AREAS[2]]: [158, 245], [AREAS[1]]: [281, 455], [AREAS[0]]: [374, 665], [DISRUPTION]: [156, 363] };
+const LATEST: WindowTotals = { [AREAS[2]]: [161, 254], [AREAS[1]]: [267, 457], [AREAS[0]]: [372, 686], [DISRUPTION]: [130, 347] };
+const PARTIAL_WEEK_14: SeasonWeek = { season_phase: "regular", week_label: "Week 14", summary: WEEK_14 };
+const TREND_WEEKS: SeasonWeek[] = [...trendWeeks(6, EARLIER), ...trendWeeks(10, LATEST, 1), PARTIAL_WEEK_14];
+
+function readyTrend(weeks: SeasonWeek[]) {
+  const trend = validationTrend(weeks);
+  if (trend.status !== "ready") throw new Error("expected a trend");
+  return trend;
+}
+
+describe("claim validation trend", () => {
+  it("sums validated and eligible claims across Weeks 6–9 and 10–13 instead of averaging weekly rates", () => {
+    const trend = readyTrend(TREND_WEEKS);
+    expect([trend.earlier.firstWeek, trend.earlier.lastWeek, trend.latest.firstWeek, trend.latest.lastWeek]).toEqual([6, 9, 10, 13]);
+    const row = (name: string) => {
+      const entry = trend.areas.find((candidate) => candidate.area === name)!;
+      return [
+        `${entry.earlier.validated}/${entry.earlier.eligible}`, formatFraction(entry.earlier.rate),
+        `${entry.latest.validated}/${entry.latest.eligible}`, formatFraction(entry.latest.rate),
+        formatChange(entry.changePoints).text,
+      ];
+    };
+    expect(row(AREAS[2])).toEqual(["158/245", "64.5%", "161/254", "63.4%", "−1.1 pp"]);
+    expect(row(AREAS[1])).toEqual(["281/455", "61.8%", "267/457", "58.4%", "−3.3 pp"]);
+    expect(row(AREAS[0])).toEqual(["374/665", "56.2%", "372/686", "54.2%", "−2.0 pp"]);
+    expect(row(DISRUPTION)).toEqual(["156/363", "43.0%", "130/347", "37.5%", "−5.5 pp"]);
+    expect(trend.areas.filter((entry) => entry.largestDrop).map((entry) => entry.area)).toEqual([DISRUPTION]);
+
+    // The fixture's weekly rates differ, so their plain average is not the window rate.
+    const weekly = TREND_WEEKS.slice(0, 4).map((week) => week.summary.areas.find((a) => a.area === DISRUPTION)!.validation_rate!);
+    const averaged = weekly.reduce((sum, rate) => sum + rate, 0) / weekly.length;
+    expect(formatFraction(averaged)).not.toBe("43.0%");
+  });
+
+  it("keeps the newest visible week out until the next week or the postseason appears", () => {
+    const complete14: SeasonWeek = { ...trendWeeks(14, LATEST)[0], week_label: "Week 14" };
+    const through14 = [...TREND_WEEKS.slice(0, 8), complete14];
+    expect(readyTrend(through14).latest.lastWeek).toBe(13);
+
+    const week15: SeasonWeek = { ...PARTIAL_WEEK_14, week_label: "Week 15" };
+    expect(readyTrend([...trendWeeks(7, EARLIER), ...trendWeeks(11, LATEST), week15]).latest.lastWeek).toBe(14);
+
+    const wildCard: SeasonWeek = { ...PARTIAL_WEEK_14, season_phase: "postseason", week_label: "Wild Card" };
+    expect(readyTrend([...trendWeeks(7, EARLIER), ...trendWeeks(11, LATEST), wildCard]).latest.lastWeek).toBe(14);
+  });
+
+  it("shows no trend when one of the eight weeks is missing, rather than reaching for other weeks", () => {
+    const withGap = [...trendWeeks(2, EARLIER), ...TREND_WEEKS.filter((week) => week.week_label !== "Week 8")];
+    expect(validationTrend(withGap)).toEqual({ status: "unavailable", needed: { firstWeek: 6, lastWeek: 13 } });
+    expect(validationTrend(WEEKS)).toEqual({ status: "unavailable", needed: { firstWeek: 6, lastWeek: 13 } });
+    expect(validationTrend(TREND_WEEKS.slice(4))).toEqual({ status: "unavailable", needed: { firstWeek: 6, lastWeek: 13 } });
+    expect(validationTrend(trendWeeks(1, EARLIER))).toEqual({ status: "unavailable", needed: null });
+  });
+
+  it.each([
+    ["a pending final", { pending_final: 1 }],
+    ["a final still pending grading", { pending_grading: 1 }],
+    ["a final neither graded nor unavailable", { graded: 13 }],
+    ["no finals", { finals: 0, graded: 0, unavailable: 0 }],
+  ])("shows no trend when a week in range has %s", (_case, change) => {
+    const weeks = TREND_WEEKS.map((week) =>
+      week.week_label === "Week 11" ? { ...week, summary: { ...week.summary, ...change } } : week,
+    );
+    expect(validationTrend(weeks).status).toBe("unavailable");
+  });
+
+  it("gives a zero denominator an em dash and no direction", () => {
+    const weeks = [...trendWeeks(6, { ...EARLIER, [DISRUPTION]: [0, 0] }), ...TREND_WEEKS.slice(4)];
+    const entry = readyTrend(weeks).areas.find((candidate) => candidate.area === DISRUPTION)!;
+    expect(entry.earlier.rate).toBeNull();
+    expect(formatFraction(entry.earlier.rate)).toBe("—");
+    expect(formatChange(entry.changePoints)).toEqual({ text: "—", direction: null });
+    expect(entry.largestDrop).toBe(false);
+    expect(formatChange(1.24)).toEqual({ text: "+1.2 pp", direction: "up" });
+    expect(formatChange(0.01)).toEqual({ text: "0.0 pp", direction: "flat" });
+  });
+
+  it("season page shows both ranges, the area figures and saved-pregame coverage above Football areas", async () => {
+    override = (url) =>
+      url.searchParams.has("week") || url.searchParams.has("game_id")
+        ? undefined
+        : { status: 200, body: { ...SEASON_BODY, weeks: TREND_WEEKS } };
+    renderPreview("/admin/claim-health?report=2026");
+    const section = await screen.findByTestId("validation-trend");
+    expect(screen.getByTestId("trend-ranges")).toHaveTextContent("Weeks 6–9 → Weeks 10–13");
+    const row = within(section).getByTestId("trend-row-disruption-and-turnovers");
+    expect(row).toHaveTextContent("Weeks 6–943.0% 156/363");
+    expect(row).toHaveTextContent("Weeks 10–1337.5% 130/347");
+    expect(within(row).getByTestId("trend-change")).toHaveTextContent("−5.5 ppDown");
+    expect(row).toHaveTextContent("Largest drop");
+    expect(within(row).getByRole("link", { name: DISRUPTION })).toHaveAttribute(
+      "href",
+      "/admin/claim-health?report=2026&area=disruption-and-turnovers",
+    );
+    const note = screen.getByTestId("trend-note");
+    expect(note).toHaveTextContent("Weeks 6–9 are based on reconstructed grades.");
+    expect(note).toHaveTextContent("Weeks 10–13 include 1 saved-pregame of 56 graded games.");
+    const firstArea = screen.getAllByTestId(/^area-row-/)[0];
+    expect(section.compareDocumentPosition(firstArea) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("season page says so when eight closed weeks are not available", async () => {
+    renderPreview("/admin/claim-health?report=2026");
+    expect(await screen.findByTestId("trend-empty")).toHaveTextContent("Weeks 6–13 must all be reported");
+    expect(screen.queryByTestId("trend-ranges")).not.toBeInTheDocument();
   });
 });

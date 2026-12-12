@@ -17,7 +17,7 @@ export function shareOf(count: number, of: number): number | null {
 
 // ---------- Football areas ----------
 
-const AREA_ORDER: readonly string[] = [
+export const FOOTBALL_AREAS: readonly string[] = [
   "Scoring Efficiency",
   "Offensive Output",
   "Defensive Control",
@@ -34,7 +34,7 @@ export function areaSlug(area: string): string {
 /** The football area a link names, or null when the value is not one of them. */
 export function areaFromSlug(slug: string | null): string | null {
   if (!slug) return null;
-  return AREA_ORDER.find((area) => areaSlug(area) === slug) ?? null;
+  return FOOTBALL_AREAS.find((area) => areaSlug(area) === slug) ?? null;
 }
 
 export function findArea(areas: AreaCounts[] | undefined, area: string): AreaCounts | null {
@@ -53,8 +53,8 @@ export function rankAreas(areas: AreaCounts[]): AreaCounts[] {
 /** Areas in the standard football order, for a single game. */
 export function orderAreas(areas: AreaCounts[]): AreaCounts[] {
   const position = (area: string) => {
-    const index = AREA_ORDER.indexOf(area);
-    return index === -1 ? AREA_ORDER.length : index;
+    const index = FOOTBALL_AREAS.indexOf(area);
+    return index === -1 ? FOOTBALL_AREAS.length : index;
   };
   return [...areas].sort((a, b) => position(a.area) - position(b.area));
 }
@@ -113,7 +113,7 @@ export function weekKey(week: WeekRef): string {
 }
 
 /** The number in a regular-season "Week 4" label, used for short links. */
-function regularWeekNumber(week: WeekRef): string | null {
+export function regularWeekNumber(week: WeekRef): string | null {
   if (week.phase !== "regular") return null;
   return /^(?:week\s*)?(\d+)$/i.exec(week.label.trim())?.[1] ?? null;
 }

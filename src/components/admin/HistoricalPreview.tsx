@@ -61,6 +61,15 @@ import {
   type AreaWeekResult,
   type WeekRef,
 } from "@/lib/claim-health-preview";
+import {
+  coverageNote,
+  formatChange,
+  validationTrend,
+  weekRangeLabel,
+  type AreaTrend,
+  type ChangeDirection,
+  type WindowRate,
+} from "@/lib/claim-health-trend";
 
 const LINK_FOCUS =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background";
@@ -479,6 +488,7 @@ function SeasonOverview({ data, area }: { data: SeasonResponse; area: string | n
   return (
     <div className="space-y-6">
       <PickRecord summary={data.summary} />
+      <ValidationTrendSection weeks={data.weeks} />
       <AreaComparison summary={data.summary} weeks={data.weeks} selected={area} />
       <WeekList weeks={data.weeks} />
       <DataDetails data={data} />
@@ -532,6 +542,96 @@ function PickRecord({ summary }: { summary: Summary }) {
         </Details>
       </CardContent>
     </Card>
+  );
+}
+
+const TREND_GRID = "sm:grid-cols-[minmax(11rem,1.4fr)_1fr_1fr_minmax(7rem,auto)]";
+const DIRECTION_LABEL: Record<ChangeDirection, string> = { up: "Up", down: "Down", flat: "No change" };
+
+/** Latest four closed regular-season weeks against the four before them, per area. */
+function ValidationTrendSection({ weeks }: { weeks: SeasonWeek[] }) {
+  const trend = validationTrend(weeks);
+  return (
+    <section aria-labelledby="trend-heading" className="space-y-2" data-testid="validation-trend">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+        <h3 id="trend-heading" className="text-base font-semibold text-foreground">
+          Claim validation trend
+        </h3>
+        {trend.status === "ready" && (
+          <p className="text-xs text-muted-foreground" data-testid="trend-ranges">
+            {weekRangeLabel(trend.earlier)} → {weekRangeLabel(trend.latest)}
+          </p>
+        )}
+      </div>
+      {trend.status === "unavailable" ? (
+        <p className="rounded-lg border border-border bg-card px-4 py-3 text-sm text-muted-foreground" data-testid="trend-empty">
+          {trend.needed
+            ? `Not enough closed weeks to compare yet: ${weekRangeLabel(trend.needed)} must all be reported with every final game accounted for.`
+            : "Not enough closed weeks to compare yet: eight consecutive regular-season weeks are needed."}
+        </p>
+      ) : (
+        <>
+          <ul className="overflow-hidden rounded-lg border border-border bg-card">
+            {trend.areas.map((entry) => (
+              <TrendRow
+                key={entry.area}
+                entry={entry}
+                earlierLabel={weekRangeLabel(trend.earlier)}
+                latestLabel={weekRangeLabel(trend.latest)}
+              />
+            ))}
+          </ul>
+          <p className="text-xs text-muted-foreground" data-testid="trend-note">
+            Validated claims of eligible claims, summed across each four-week range. The latest week stays out until
+            the next week appears and its final games are accounted for. {coverageNote(trend.earlier)}{" "}
+            {coverageNote(trend.latest)} A change describes these ranges only.
+          </p>
+        </>
+      )}
+    </section>
+  );
+}
+
+function TrendRow({ entry, earlierLabel, latestLabel }: { entry: AreaTrend; earlierLabel: string; latestLabel: string }) {
+  const change = formatChange(entry.changePoints);
+  return (
+    <li
+      data-testid={`trend-row-${areaSlug(entry.area)}`}
+      className={cn(
+        TREND_GRID,
+        "grid grid-cols-2 items-center gap-x-4 gap-y-1.5 border-b border-border px-4 py-2.5 last:border-b-0 sm:py-3",
+      )}
+    >
+      <span className="col-span-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 sm:col-span-1">
+        <Link
+          to={previewHref({ area: entry.area })}
+          className={cn("text-sm font-medium text-foreground underline-offset-4 hover:underline", LINK_FOCUS)}
+        >
+          {entry.area}
+        </Link>
+        {entry.largestDrop && (
+          <span className="rounded-full border border-border px-1.5 text-[11px] text-muted-foreground">Largest drop</span>
+        )}
+      </span>
+      <TrendWindowRate label={earlierLabel} window={entry.earlier} />
+      <TrendWindowRate label={latestLabel} window={entry.latest} />
+      <span
+        className="col-span-2 flex items-baseline gap-1.5 text-sm tabular-nums sm:col-span-1 sm:justify-end"
+        data-testid="trend-change"
+      >
+        <span className={cn("text-foreground", entry.largestDrop ? "font-semibold" : "font-medium")}>{change.text}</span>
+        {change.direction && <span className="text-xs text-muted-foreground">{DIRECTION_LABEL[change.direction]}</span>}
+      </span>
+    </li>
+  );
+}
+
+function TrendWindowRate({ label, window }: { label: string; window: WindowRate }) {
+  return (
+    <span className="text-sm">
+      <span className="block text-[11px] text-muted-foreground">{label}</span>
+      <RateWithCounts rate={window.rate} numerator={window.validated} denominator={window.eligible} />
+    </span>
   );
 }
 
