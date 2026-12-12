@@ -11,7 +11,7 @@ import {
   rankAreas,
   weekFromParams,
 } from "@/lib/claim-health-preview";
-import { formatChange, validationTrend } from "@/lib/claim-health-trend";
+import { formatChange, outcomeBreakdown, outcomeMovementSummary, validationTrend } from "@/lib/claim-health-trend";
 import {
   CLAIM_HEALTH_DEV_ORIGIN,
   isSeasonResponse,
@@ -590,14 +590,15 @@ function spread(total: number, shares: number[]): number[] {
   return [...first, total - first.reduce((sum, value) => sum + value, 0)];
 }
 
-type WindowTotals = Record<string, [validated: number, eligible: number]>;
+type WindowTotals = Record<string, [validated: number, eligible: number, neutral?: number]>;
 
 function trendWeeks(firstWeek: number, totals: WindowTotals, savedPregameGraded = 0): SeasonWeek[] {
   return [0, 1, 2, 3].map((index) => {
-    const areas = Object.entries(totals).map(([name, [validated, eligible]]) => {
+    const areas = Object.entries(totals).map(([name, [validated, eligible, neutral = 0]]) => {
       const v = spread(validated, [0.05, 0.15, 0.3])[index];
       const e = spread(eligible, [0.1, 0.2, 0.3])[index];
-      return area(name, v, e - v, 0);
+      const n = spread(neutral, [0.1, 0.2, 0.3])[index];
+      return area(name, v, e - v - n, n);
     });
     const basic: BasicSummary = {
       games: 15, finals: 15, graded: 14, pending_final: 0, pending_grading: 0, unavailable: 1,
@@ -615,8 +616,8 @@ function trendWeeks(firstWeek: number, totals: WindowTotals, savedPregameGraded 
 }
 
 // Recorded checkpoint, data through Dec 10: Weeks 6–9 against Weeks 10–13.
-const EARLIER: WindowTotals = { [AREAS[2]]: [158, 245], [AREAS[1]]: [281, 455], [AREAS[0]]: [374, 665], [DISRUPTION]: [156, 363] };
-const LATEST: WindowTotals = { [AREAS[2]]: [161, 254], [AREAS[1]]: [267, 457], [AREAS[0]]: [372, 686], [DISRUPTION]: [130, 347] };
+const EARLIER: WindowTotals = { [AREAS[2]]: [158, 245], [AREAS[1]]: [281, 455], [AREAS[0]]: [374, 665], [DISRUPTION]: [156, 363, 79] };
+const LATEST: WindowTotals = { [AREAS[2]]: [161, 254], [AREAS[1]]: [267, 457], [AREAS[0]]: [372, 686], [DISRUPTION]: [130, 347, 93] };
 const PARTIAL_WEEK_14: SeasonWeek = { season_phase: "regular", week_label: "Week 14", summary: WEEK_14 };
 const TREND_WEEKS: SeasonWeek[] = [...trendWeeks(6, EARLIER), ...trendWeeks(10, LATEST, 1), PARTIAL_WEEK_14];
 
@@ -627,6 +628,59 @@ function readyTrend(weeks: SeasonWeek[]) {
 }
 
 describe("claim validation trend", () => {
+  it("sums all three outcomes using the same eligible denominator and full-precision movements", () => {
+    const entry = readyTrend(TREND_WEEKS).areas.find((candidate) => candidate.area === DISRUPTION);
+    if (!entry) throw new Error("Missing disruption trend");
+    const outcomes = outcomeBreakdown(entry);
+    expect(outcomes.map((outcome) => [outcome.earlierCount, outcome.latestCount])).toEqual([[156, 130], [128, 124], [79, 93]]);
+    const earlier = [156, 128, 79];
+    const latest = [130, 124, 93];
+    outcomes.forEach((outcome, index) => {
+      expect(outcome.earlierRate).toBe(earlier[index] / 363);
+      expect(outcome.latestRate).toBe(latest[index] / 347);
+      expect(outcome.changePoints).toBe((latest[index] / 347 - earlier[index] / 363) * 100);
+    });
+    expect(outcomes.map((outcome) => formatChange(outcome.changePoints).text)).toEqual(["−5.5 pp", "+0.5 pp", "+5.0 pp"]);
+    expect(outcomeMovementSummary(entry)).toBe("Neutral / mixed rose more than misses.");
+    expect(outcomeMovementSummary({ ...entry, earlier: entry.latest, latest: entry.earlier })).toBeNull();
+    expect(outcomeMovementSummary({ ...entry, latest: { ...entry.latest, not_validated: 150, neutral_mixed: 67 } })).toBe("Misses rose more than neutral / mixed.");
+  });
+
+  it.each(["earlier", "latest"] as const)("makes every outcome unavailable when the %s eligible denominator is zero", (window) => {
+    const entry = readyTrend(TREND_WEEKS).areas[0];
+    const unavailable = { ...entry, [window]: { ...entry[window], eligible: 0 } };
+    outcomeBreakdown(unavailable).forEach((outcome) => {
+      expect(window === "earlier" ? outcome.earlierRate : outcome.latestRate).toBeNull();
+      expect(formatChange(outcome.changePoints)).toEqual({ text: "—", direction: null });
+    });
+    expect(outcomeMovementSummary(unavailable)).toBeNull();
+  });
+
+  it("opens outcome details independently without requesting week or game data", async () => {
+    override = () => ({ status: 200, body: { ...SEASON_BODY, weeks: TREND_WEEKS } });
+    renderPreview("/admin/claim-health?report=2026");
+    const row = await screen.findByTestId("trend-row-disruption-and-turnovers");
+    const disclosure = within(row).getByText("What changed?").closest("details");
+    expect(disclosure).not.toHaveAttribute("open");
+    expect(screen.getAllByText("What changed?")).toHaveLength(4);
+    const requestCount = requests.length;
+    await userEvent.click(within(row).getByText("What changed?"));
+    expect(disclosure).toHaveAttribute("open");
+    expect(row).toHaveTextContent("Neutral / mixed rose more than misses.");
+    const missed = within(row).getByTestId("trend-outcome-not_validated");
+    expect(missed).toHaveTextContent("Weeks 6–935.3% 128/363");
+    expect(missed).toHaveTextContent("Weeks 10–1335.7% 124/347");
+    expect(missed).toHaveTextContent("+0.5 ppUp");
+    const neutral = within(row).getByTestId("trend-outcome-neutral_mixed");
+    expect(neutral).toHaveTextContent("21.8% 79/363");
+    expect(neutral).toHaveTextContent("26.8% 93/347");
+    expect(neutral).toHaveTextContent("+5.0 ppUp");
+    expect(requests).toHaveLength(requestCount);
+    expect(requests.every(({ url }) => !url.searchParams.has("week") && !url.searchParams.has("game_id"))).toBe(true);
+    await userEvent.click(within(row).getByText("What changed?"));
+    expect(disclosure).not.toHaveAttribute("open");
+  });
+
   it("sums validated and eligible claims across Weeks 6–9 and 10–13 instead of averaging weekly rates", () => {
     const trend = readyTrend(TREND_WEEKS);
     expect([trend.earlier.firstWeek, trend.earlier.lastWeek, trend.latest.firstWeek, trend.latest.lastWeek]).toEqual([6, 9, 10, 13]);

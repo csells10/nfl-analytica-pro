@@ -64,6 +64,8 @@ import {
 import {
   coverageNote,
   formatChange,
+  outcomeBreakdown,
+  outcomeMovementSummary,
   validationTrend,
   weekRangeLabel,
   type AreaTrend,
@@ -594,6 +596,7 @@ function ValidationTrendSection({ weeks }: { weeks: SeasonWeek[] }) {
 
 function TrendRow({ entry, earlierLabel, latestLabel }: { entry: AreaTrend; earlierLabel: string; latestLabel: string }) {
   const change = formatChange(entry.changePoints);
+  const movementSummary = outcomeMovementSummary(entry);
   return (
     <li
       data-testid={`trend-row-${areaSlug(entry.area)}`}
@@ -622,6 +625,35 @@ function TrendRow({ entry, earlierLabel, latestLabel }: { entry: AreaTrend; earl
         <span className={cn("text-foreground", entry.largestDrop ? "font-semibold" : "font-medium")}>{change.text}</span>
         {change.direction && <span className="text-xs text-muted-foreground">{DIRECTION_LABEL[change.direction]}</span>}
       </span>
+      <details className="col-span-2 min-w-0 sm:col-span-4">
+        <summary className={cn("w-fit cursor-pointer rounded-sm text-xs text-muted-foreground underline-offset-4 hover:underline", LINK_FOCUS)}>
+          What changed?<span className="sr-only"> {entry.area}</span>
+        </summary>
+        <div className="mt-2 space-y-2 border-t border-border pt-2">
+          {movementSummary && <p className="text-xs text-muted-foreground">{movementSummary}</p>}
+          <p className="text-xs text-muted-foreground">All three outcomes use the same eligible claims denominator.</p>
+          {outcomeBreakdown(entry).map((outcome) => {
+            const movement = formatChange(outcome.changePoints);
+            return (
+              <div key={outcome.key} className={cn(TREND_GRID, "grid grid-cols-2 items-baseline gap-x-4 gap-y-1 text-sm")} data-testid={`trend-outcome-${outcome.key}`}>
+                <span className="col-span-2 font-medium sm:col-span-1">{outcome.label}</span>
+                <span>
+                  <span className="block text-[11px] text-muted-foreground">{earlierLabel}</span>
+                  {outcome.earlierRate === null ? "—" : <RateWithCounts rate={outcome.earlierRate} numerator={outcome.earlierCount} denominator={entry.earlier.eligible} />}
+                </span>
+                <span>
+                  <span className="block text-[11px] text-muted-foreground">{latestLabel}</span>
+                  {outcome.latestRate === null ? "—" : <RateWithCounts rate={outcome.latestRate} numerator={outcome.latestCount} denominator={entry.latest.eligible} />}
+                </span>
+                <span className="col-span-2 flex items-baseline gap-1.5 tabular-nums sm:col-span-1 sm:justify-end">
+                  {movement.text}
+                  {movement.direction && <span className="text-xs text-muted-foreground">{DIRECTION_LABEL[movement.direction]}</span>}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </details>
     </li>
   );
 }

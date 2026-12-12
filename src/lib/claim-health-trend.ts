@@ -17,6 +17,8 @@ export interface TrendWindow {
 
 export interface WindowRate {
   validated: number;
+  not_validated: number;
+  neutral_mixed: number;
   eligible: number;
   /** validated / eligible across the window; null when nothing was eligible. */
   rate: number | null;
@@ -72,8 +74,10 @@ function windowOf(weeks: SeasonWeek[], firstWeek: number): TrendWindow {
 function windowRate(weeks: SeasonWeek[], area: string): WindowRate {
   const counts = weeks.map((week) => findArea(week.summary.areas, area));
   const validated = counts.reduce((sum, entry) => sum + (entry?.validated ?? 0), 0);
+  const not_validated = counts.reduce((sum, entry) => sum + (entry?.not_validated ?? 0), 0);
+  const neutral_mixed = counts.reduce((sum, entry) => sum + (entry?.neutral_mixed ?? 0), 0);
   const eligible = counts.reduce((sum, entry) => sum + (entry?.eligible ?? 0), 0);
-  return { validated, eligible, rate: shareOf(validated, eligible) };
+  return { validated, not_validated, neutral_mixed, eligible, rate: shareOf(validated, eligible) };
 }
 
 function changeInPoints(earlier: WindowRate, latest: WindowRate): number | null {
@@ -112,6 +116,35 @@ export function validationTrend(weeks: SeasonWeek[]): ValidationTrend {
 }
 
 // ---------- Display ----------
+
+export function outcomeBreakdown(entry: AreaTrend) {
+  const outcomes = [
+    { key: "validated", label: "Validated" },
+    { key: "not_validated", label: "Missed" },
+    { key: "neutral_mixed", label: "Neutral / mixed" },
+  ] as const;
+  return outcomes.map(({ key, label }) => {
+    const earlierCount = entry.earlier[key];
+    const latestCount = entry.latest[key];
+    const earlierRate = shareOf(earlierCount, entry.earlier.eligible);
+    const latestRate = shareOf(latestCount, entry.latest.eligible);
+    return {
+      key, label, earlierCount, latestCount, earlierRate, latestRate,
+      changePoints: earlierRate === null || latestRate === null ? null : (latestRate - earlierRate) * 100,
+    };
+  });
+}
+
+/** Describes only the relative movement in outcome shares, not its cause. */
+export function outcomeMovementSummary(entry: AreaTrend): string | null {
+  const outcomes = outcomeBreakdown(entry);
+  const missed = outcomes.find((outcome) => outcome.key === "not_validated")?.changePoints;
+  const neutral = outcomes.find((outcome) => outcome.key === "neutral_mixed")?.changePoints;
+  if (missed == null || neutral == null) return null;
+  if (neutral > 0 && neutral > missed) return "Neutral / mixed rose more than misses.";
+  if (missed > 0 && missed > neutral) return "Misses rose more than neutral / mixed.";
+  return null;
+}
 
 export function weekRangeLabel(range: { firstWeek: number; lastWeek: number }): string {
   return `Weeks ${range.firstWeek}–${range.lastWeek}`;
