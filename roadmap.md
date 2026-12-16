@@ -73,3 +73,11 @@
 - [x] "How the claims were graded" bars: period labels with graded-claim counts, defined legend, teal / amber / blue outcomes
 - [x] Overview: "Trend to watch" linking to the area on Claim Trends; colour cue on evidence coverage
 - [x] Tests, type check, build, mocked desktop/375px checks in both themes (signed-in dev preview still needs Christian's admin session)
+
+# 2026 Claim Trends: compare weeks (draft only)
+
+- [x] Resolve comparison: latest / held one week / historical / custom / provisional, blocker named
+- [x] Compare weeks control with Change weeks, preview, Apply, Reset to latest; custom address kept through week and game
+- [x] Selected area: takeaway, weekly timeline with gaps (no report data / pending / no claims), Grade breakdown, week-by-week figures, season to date
+- [x] Overview cards carry "Historical comparison"
+- [x] Tests, type check, build, 375px and desktop check

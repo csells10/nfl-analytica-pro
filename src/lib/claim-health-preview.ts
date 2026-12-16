@@ -154,6 +154,24 @@ export function formatCaptureTime(iso: string | null | undefined): string | null
   });
 }
 
+// ---------- Compared weeks ----------
+
+/** A custom comparison: the later range's last regular-season week and the weeks in each range. */
+export interface CompareChoice {
+  endWeek: number;
+  length: number;
+}
+
+export const RANGE_LENGTHS: readonly number[] = [2, 3, 4];
+
+/** The custom comparison an address names; null unless both values are well formed. */
+export function compareFromParams(params: URLSearchParams): CompareChoice | null {
+  const end = params.get("end") ?? "";
+  const length = Number(params.get("len"));
+  if (!/^[1-9]\d?$/.test(end) || !RANGE_LENGTHS.includes(length)) return null;
+  return { endWeek: Number(end), length };
+}
+
 // ---------- Links ----------
 
 export const PREVIEW_REPORT = "2026";
@@ -171,7 +189,7 @@ export function reportView(params: URLSearchParams): ReportView {
  * selected area travels with it. A season address with an area is Claim Trends.
  */
 export function previewHref(
-  target: { week?: WeekRef; gameId?: string; area?: string | null; view?: ReportView } = {},
+  target: { week?: WeekRef; gameId?: string; area?: string | null; view?: ReportView; compare?: CompareChoice | null } = {},
 ): string {
   const params = new URLSearchParams({ report: PREVIEW_REPORT });
   const seasonLevel = !target.week && !target.gameId;
@@ -187,5 +205,10 @@ export function previewHref(
   }
   if (target.gameId) params.set("game", target.gameId);
   if (target.area) params.set("area", areaSlug(target.area));
+  // Only a custom comparison is written, so default addresses keep rolling forward.
+  if (target.compare && target.view !== "overview") {
+    params.set("end", String(target.compare.endWeek));
+    params.set("len", String(target.compare.length));
+  }
   return `/admin/claim-health?${params.toString()}`;
 }

@@ -5,6 +5,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   areaFromSlug,
+  compareFromParams,
   formatCaptureTime,
   formatFraction,
   previewHref,
@@ -13,6 +14,8 @@ import {
   weekFromParams,
 } from "@/lib/claim-health-preview";
 import {
+  areaTimeline,
+  comparisonOptions,
   formatChange,
   largestImprovements,
   latestSavedPregameWeek,
@@ -718,7 +721,7 @@ describe("claim validation trend", () => {
     const tied = { ...trend, areas: trend.areas.map((entry) => ({ ...entry, largestDrop: entry.area === DISRUPTION || entry.area === AREAS[0] })) };
     expect(trendsToWatch(tied)).toHaveLength(2);
     expect(trendsToWatch(readyTrend([...trendWeeks(6, EARLIER), ...trendWeeks(10, EARLIER), PARTIAL_WEEK_14]))).toEqual([]);
-    expect(trendsToWatch({ status: "unavailable", needed: null })).toEqual([]);
+    expect(trendsToWatch({ status: "unavailable", needed: null, blocker: null, waitingWeek: null })).toEqual([]);
   });
 
   // ---------- Things to watch (Overview carousel) ----------
@@ -750,7 +753,7 @@ describe("claim validation trend", () => {
     expect(flat).toEqual([]);
     const missing = readyTrend([...trendWeeks(6, { [OFFENSE]: [0, 0] }), ...trendWeeks(10, { [OFFENSE]: [10, 20] }), PARTIAL_WEEK_14]);
     expect(largestImprovements(missing)).toEqual([]);
-    expect(largestImprovements({ status: "unavailable", needed: null })).toEqual([]);
+    expect(largestImprovements({ status: "unavailable", needed: null, blocker: null, waitingWeek: null })).toEqual([]);
     const pendingGrading: SeasonWeek = { ...PARTIAL_WEEK_14, summary: { ...WEEK_14, finals: 2, pending_final: 0, pending_grading: 1 } };
     expect(latestSavedPregameWeek([PARTIAL_WEEK_14, pendingGrading])).toBeNull();
   });
@@ -884,10 +887,13 @@ describe("claim validation trend", () => {
     await userEvent.click(row);
     expect(screen.getByTestId("location")).toHaveTextContent("report=2026&view=trends&area=disruption-and-turnovers");
     const panel = await screen.findByTestId("area-detail");
-    const changed = within(panel).getByTestId("what-changed");
+    let changed = within(panel).getByTestId("what-changed");
     expect(within(changed).getByTestId("what-changed-summary")).toHaveTextContent(
       "The share with no clear result rose from 21.8% to 26.8%, while the share that missed edged up from 35.3% to 35.7%.",
     );
+    const takeaway = changed;
+    expect(takeaway).not.toHaveTextContent("How the claims were graded");
+    changed = within(panel).getByTestId("grade-breakdown");
     expect(changed).toHaveTextContent("How the claims were graded");
     expect(changed).toHaveTextContent("% of claims we could grade");
     expect(changed).not.toHaveTextContent(/share of eligible/i);
@@ -929,7 +935,9 @@ describe("claim validation trend", () => {
     expect(neutral).toHaveTextContent("26.8%93/347");
     expect(within(neutral).getByTestId("outcome-change")).toHaveTextContent("+5.0 ppUp");
 
-    expect(within(panel).getByTestId("weekly-history")).toBeInTheDocument();
+    expect(within(panel).getByTestId("weekly-timeline")).toBeInTheDocument();
+    expect(within(panel).getByTestId("week-figures")).toHaveTextContent("Week-by-week figures (14)");
+    expect(within(panel).getByTestId("season-to-date")).toHaveTextContent("Season to date · all weeks");
     expect(within(panel).getByTestId("area-week-regular-week-13")).toHaveAttribute(
       "href",
       "/admin/claim-health?report=2026&week=13&area=disruption-and-turnovers",
@@ -979,10 +987,10 @@ describe("claim validation trend", () => {
 
   it("shows no trend when one of the eight weeks is missing, rather than reaching for other weeks", () => {
     const withGap = [...trendWeeks(2, EARLIER), ...TREND_WEEKS.filter((week) => week.week_label !== "Week 8")];
-    expect(validationTrend(withGap)).toEqual({ status: "unavailable", needed: { firstWeek: 6, lastWeek: 13 } });
-    expect(validationTrend(WEEKS)).toEqual({ status: "unavailable", needed: { firstWeek: 6, lastWeek: 13 } });
-    expect(validationTrend(TREND_WEEKS.slice(4))).toEqual({ status: "unavailable", needed: { firstWeek: 6, lastWeek: 13 } });
-    expect(validationTrend(trendWeeks(1, EARLIER))).toEqual({ status: "unavailable", needed: null });
+    expect(validationTrend(withGap)).toMatchObject({ status: "unavailable", needed: { firstWeek: 6, lastWeek: 13 }, blocker: "Week 8 has no report data" });
+    expect(validationTrend(WEEKS)).toMatchObject({ status: "unavailable", needed: { firstWeek: 6, lastWeek: 13 } });
+    expect(validationTrend(TREND_WEEKS.slice(4))).toMatchObject({ status: "unavailable", needed: { firstWeek: 6, lastWeek: 13 } });
+    expect(validationTrend(trendWeeks(1, EARLIER))).toMatchObject({ status: "unavailable", needed: null, blocker: null });
   });
 
   it.each([
@@ -1019,7 +1027,8 @@ describe("claim validation trend", () => {
     const row = within(section).getByTestId("trend-row-disruption-and-turnovers");
     expect(row).toHaveTextContent("Weeks 6–943.0%156/363");
     expect(row).toHaveTextContent("Weeks 10–1337.5%130/347");
-    expect(row).toHaveTextContent("Season39.9%440/1,103");
+    expect(row).toHaveTextContent("Season to date39.9%440/1,103");
+    expect(within(row).getByTestId("trend-compact")).toHaveTextContent("43.0% → 37.5% · Weeks 6–9 to Weeks 10–13");
     expect(within(row).getByTestId("trend-change")).toHaveTextContent("−5.5 ppDown");
     expect(within(section).getAllByText("Largest drop")).toHaveLength(1);
     expect(row).toHaveTextContent("Largest drop");
@@ -1027,9 +1036,246 @@ describe("claim validation trend", () => {
       "href",
       "/admin/claim-health?report=2026&view=trends&area=disruption-and-turnovers",
     );
-    const note = screen.getByTestId("trend-note");
-    expect(note).toHaveTextContent("Weeks 6–9 are based on reconstructed grades.");
-    expect(note).toHaveTextContent("Weeks 10–13 include 1 saved-pregame of 56 graded games.");
+    const coverage = screen.getByTestId("compare-coverage");
+    expect(coverage).toHaveTextContent("Weeks 6–9: 0 saved pregame · 56 reconstructed graded games.");
+    expect(coverage).toHaveTextContent("Weeks 10–13: 1 saved pregame · 56 reconstructed graded games.");
+    expect(screen.getByTestId("compare-reason")).toHaveTextContent("The latest four closed weeks against the four before them.");
+    expect(screen.getByTestId("compare-waiting")).toHaveTextContent(
+      "The automatic comparison waits for a later week to appear before including Week 14.",
+    );
+  });
+
+  // ---------- Compare weeks ----------
+
+  const COMPLETE_14: SeasonWeek = { ...trendWeeks(14, LATEST)[0], week_label: "Week 14" };
+  const PENDING_15: SeasonWeek = { ...PARTIAL_WEEK_14, week_label: "Week 15" };
+  const PENDING_16: SeasonWeek = { ...PARTIAL_WEEK_14, week_label: "Week 16" };
+  const EIGHT_WEEKS = TREND_WEEKS.slice(0, 8);
+  /** Week 14 as one graded Thursday game: 1 of 1 finals, 32 claims. */
+  const ONE_GAME_14: SeasonWeek = {
+    season_phase: "regular",
+    week_label: "Week 14",
+    summary: summary({
+      games: 1, finals: 1, graded: 1, pending_final: 0, pending_grading: 0, unavailable: 0,
+      claims: claims(4, 19, 9), picks: picks(0, 0, 1), areas: WEEK_14.areas,
+    }),
+  };
+  const seasonOnly = (weeks: SeasonWeek[]) => {
+    override = (url) =>
+      url.searchParams.has("week") || url.searchParams.has("game_id") ? undefined : { status: 200, body: { ...SEASON_BODY, weeks } };
+  };
+
+  it("holds the previous ranges for one week and names the blocker, then calls older ranges historical", () => {
+    const held = readyTrend([...TREND_WEEKS, PENDING_15]);
+    expect(held).toMatchObject({ mode: "held", blocker: "Week 14 has 1 pending final", waitingWeek: 15, provisional: false });
+    expect([held.earlier.firstWeek, held.latest.lastWeek]).toEqual([6, 13]);
+    expect(held.areas.find((entry) => entry.area === DISRUPTION)?.changePoints).toBe((130 / 347 - 156 / 363) * 100);
+
+    const historical = readyTrend([...TREND_WEEKS, PENDING_15, PENDING_16]);
+    expect(historical).toMatchObject({ mode: "historical", blocker: "Week 15 has 1 pending final" });
+    expect([historical.earlier.firstWeek, historical.latest.lastWeek]).toEqual([6, 13]);
+    expect(readyTrend(TREND_WEEKS)).toMatchObject({ mode: "latest", blocker: null, waitingWeek: 14 });
+  });
+
+  it("advances the table, takeaway and Overview cards together once the pending grades arrive", () => {
+    const advanced = [...EIGHT_WEEKS, COMPLETE_14, PENDING_15];
+    const trend = readyTrend(advanced);
+    expect(trend).toMatchObject({ mode: "latest", blocker: null });
+    expect([trend.earlier.firstWeek, trend.earlier.lastWeek, trend.latest.firstWeek, trend.latest.lastWeek]).toEqual([7, 10, 11, 14]);
+    const [card] = thingsToWatch(advanced);
+    if (card.kind === "saved-pregame") throw new Error("expected a trend card");
+    expect([card.earlier.firstWeek, card.latest.lastWeek, card.mode]).toEqual([7, 14, "latest"]);
+    const [heldCard] = thingsToWatch([...TREND_WEEKS, PENDING_15]);
+    if (heldCard.kind === "saved-pregame") throw new Error("expected a trend card");
+    expect([heldCard.latest.lastWeek, heldCard.mode]).toEqual([13, "held"]);
+  });
+
+  it("sums a custom comparison from its own weeks and marks the newest week provisional without a largest drop", () => {
+    const weeks = [...EIGHT_WEEKS, ONE_GAME_14];
+    const custom = readyTrend(weeks);
+    expect(custom.mode).toBe("latest");
+    const provisional = validationTrend(weeks, { endWeek: 14, length: 2 });
+    if (provisional.status !== "ready") throw new Error("expected a custom comparison");
+    expect(provisional).toMatchObject({ mode: "custom", provisional: true, length: 2 });
+    expect([provisional.earlier.firstWeek, provisional.earlier.lastWeek, provisional.latest.firstWeek, provisional.latest.lastWeek]).toEqual([11, 12, 13, 14]);
+    expect(provisional.areas.some((entry) => entry.largestDrop)).toBe(false);
+    const disruption = provisional.areas.find((entry) => entry.area === DISRUPTION)!;
+    const weekCounts = (label: string) => weeks.find((week) => week.week_label === label)!.summary.areas.find((entry) => entry.area === DISRUPTION)!;
+    expect(disruption.latest.validated).toBe(weekCounts("Week 13").validated + weekCounts("Week 14").validated);
+    expect(disruption.latest.eligible).toBe(weekCounts("Week 13").eligible + weekCounts("Week 14").eligible);
+    expect(disruption.latest.rate).toBe(disruption.latest.validated / disruption.latest.eligible);
+
+    const closedCustom = validationTrend(weeks, { endWeek: 12, length: 3 });
+    expect(closedCustom).toMatchObject({ status: "ready", mode: "custom", provisional: false });
+    // A choice the report cannot support falls back to the automatic comparison.
+    expect(validationTrend(weeks, { endWeek: 30, length: 4 })).toMatchObject({ mode: "latest" });
+    expect(validationTrend(TREND_WEEKS, { endWeek: 14, length: 2 })).toMatchObject({ mode: "latest" });
+  });
+
+  it("lists every week as an option with the reason it cannot be used", () => {
+    const options = comparisonOptions(TREND_WEEKS, 4);
+    const option = (week: number) => options.find((candidate) => candidate.endWeek === week)!;
+    expect(option(13)).toMatchObject({ available: true, reason: null, provisional: false });
+    expect(option(14)).toMatchObject({ available: false, reason: "Week 14 has 1 pending final", provisional: true });
+    expect(option(12)).toMatchObject({ available: false, reason: "Week 5 has no report data" });
+    expect(option(7)).toMatchObject({ available: false, reason: "Not enough earlier weeks" });
+    expect(comparisonOptions(TREND_WEEKS, 2).find((candidate) => candidate.endWeek === 9)).toMatchObject({ available: true });
+    expect(comparisonOptions([...EIGHT_WEEKS, ONE_GAME_14], 4).at(-1)).toMatchObject({
+      endWeek: 14, available: true, provisional: true, gradedFinals: 1, claims: 32,
+    });
+  });
+
+  it("reads a custom comparison from the address only when both values are well formed", () => {
+    const read = (query: string) => compareFromParams(new URLSearchParams(query));
+    expect(read("end=12&len=2")).toEqual({ endWeek: 12, length: 2 });
+    expect(read("end=12")).toBeNull();
+    expect(read("end=12&len=5")).toBeNull();
+    expect(read("end=0&len=4")).toBeNull();
+    expect(read("end=1e1&len=4")).toBeNull();
+    expect(previewHref({ view: "trends", area: DISRUPTION })).not.toContain("end=");
+    expect(previewHref({ view: "trends", area: DISRUPTION, compare: { endWeek: 12, length: 2 } })).toBe(
+      "/admin/claim-health?report=2026&view=trends&area=disruption-and-turnovers&end=12&len=2",
+    );
+  });
+
+  it("keeps the timeline in week order with distinct gaps for no report data, pending and no gradable claims", () => {
+    const weeks = [WEEKS[0], ...TREND_WEEKS.filter((week) => week.week_label !== "Week 8")];
+    const slots = areaTimeline(weeks, DISRUPTION, validationTrend(weeks));
+    expect(slots.map((slot) => slot.short)).toEqual(Array.from({ length: 14 }, (_, index) => String(index + 1)));
+    const state = (week: number) => slots[week - 1].state;
+    expect([state(1), state(2), state(8), state(9), state(14)]).toEqual(["no-claims", "no-report", "no-report", "rate", "pending"]);
+    expect(slots[7]).toMatchObject({ week: null, label: "Week 8", key: "regular-week-8" });
+
+    const ranged = areaTimeline(TREND_WEEKS, DISRUPTION, validationTrend(TREND_WEEKS));
+    expect(ranged.map((slot) => slot.range).slice(5)).toEqual([
+      "earlier", "earlier", "earlier", "earlier", "latest", "latest", "latest", "latest", null,
+    ]);
+    expect(ranged[12]).toMatchObject({ graded: 14, savedPregameGraded: 1, reconstructedGraded: 14 });
+  });
+
+  it("Claim Trends shows held ranges with the blocker, and Overview carries the historical label", async () => {
+    seasonOnly([...TREND_WEEKS, PENDING_15]);
+    const first = renderPreview("/admin/claim-health?report=2026&view=trends");
+    expect(await screen.findByTestId("trend-ranges")).toHaveTextContent("Weeks 6–9 → Weeks 10–13");
+    expect(screen.getByTestId("compare-reason")).toHaveTextContent(
+      "Still comparing Weeks 6–9 and Weeks 10–13, the previous closed ranges. Week 14 has 1 pending final.",
+    );
+    expect(screen.getByTestId("compare-waiting")).toHaveTextContent("before including Week 15");
+    expect(screen.getByTestId("compare-weeks")).not.toHaveTextContent("Historical comparison");
+    first.unmount();
+
+    seasonOnly([...TREND_WEEKS, PENDING_15, PENDING_16]);
+    const second = renderPreview("/admin/claim-health?report=2026&view=trends");
+    await screen.findByTestId("trend-ranges");
+    expect(screen.getByTestId("compare-weeks")).toHaveTextContent("Historical comparison");
+    expect(screen.getByTestId("compare-reason")).toHaveTextContent("Week 15 has 1 pending final.");
+    second.unmount();
+
+    renderPreview("/admin/claim-health?report=2026");
+    const decline = await screen.findByTestId("watch-slide-decline");
+    expect(decline).toHaveTextContent("Historical comparison");
+    expect(decline).toHaveTextContent("Weeks 6–9 to Weeks 10–13");
+  });
+
+  it("Claim Trends labels a 1-of-1 newest week provisional, shows its sample and hides the largest-drop badge", async () => {
+    seasonOnly([...EIGHT_WEEKS, ONE_GAME_14]);
+    renderPreview("/admin/claim-health?report=2026&view=trends&end=14&len=4");
+    expect(await screen.findByTestId("trend-ranges")).toHaveTextContent("Weeks 7–10 → Weeks 11–14");
+    const control = screen.getByTestId("compare-weeks");
+    expect(control).toHaveTextContent("Custom comparison");
+    expect(screen.getByTestId("compare-provisional")).toHaveTextContent(
+      "Provisional: Week 14 has 1 graded final and 32 claims we could grade in the report so far",
+    );
+    expect(screen.queryByTestId("compare-waiting")).not.toBeInTheDocument();
+    expect(screen.queryByText("Largest drop")).not.toBeInTheDocument();
+    expect(within(screen.getByTestId("trend-row-disruption-and-turnovers")).getByTestId("trend-change")).toHaveTextContent("Provisional");
+  });
+
+  it("previews custom ranges before applying them and explains an unavailable choice", async () => {
+    const user = userEvent.setup();
+    seasonOnly(TREND_WEEKS);
+    renderPreview("/admin/claim-health?report=2026&view=trends&area=disruption-and-turnovers");
+    const change = await screen.findByTestId("change-weeks");
+    expect(within(change).getByTestId("compare-preview")).toHaveTextContent("Weeks 6–9 → Weeks 10–13");
+    expect(within(change).getByRole("option", { name: "Week 14 · Week 14 has 1 pending final" })).toBeDisabled();
+
+    await user.selectOptions(within(change).getByLabelText("Weeks per range"), "2");
+    expect(within(change).getByTestId("compare-preview")).toHaveTextContent("Weeks 10–11 → Weeks 12–13");
+    await user.selectOptions(within(change).getByLabelText("Later range ends at"), "9");
+    expect(within(change).getByTestId("compare-preview")).toHaveTextContent("Weeks 6–7 → Weeks 8–9");
+    expect(screen.getByTestId("trend-ranges")).toHaveTextContent("Weeks 6–9 → Weeks 10–13");
+    expect(within(change).getByTestId("compare-apply")).toHaveAttribute(
+      "href",
+      "/admin/claim-health?report=2026&view=trends&area=disruption-and-turnovers&end=9&len=2",
+    );
+
+    await user.selectOptions(within(change).getByLabelText("Weeks per range"), "4");
+    expect(within(change).getByTestId("compare-preview")).toHaveTextContent("Week 9 cannot end the later range: Week 5 has no report data.");
+    expect(within(change).getByRole("button", { name: "Apply" })).toBeDisabled();
+    expect(within(change).queryByTestId("compare-apply")).not.toBeInTheDocument();
+  });
+
+  it("keeps a custom comparison and the area through a week and a game and back, and resets to latest", async () => {
+    const user = userEvent.setup();
+    seasonOnly(TREND_WEEKS);
+    renderPreview("/admin/claim-health?report=2026&view=trends&area=disruption-and-turnovers&end=12&len=2");
+    expect(await screen.findByTestId("trend-ranges")).toHaveTextContent("Weeks 9–10 → Weeks 11–12");
+    const panel = screen.getByTestId("area-detail");
+    expect(within(panel).getByTestId("timeline-range-latest")).toHaveTextContent("Later range · Weeks 11–12");
+    expect(within(panel).getByTestId("timeline-slot-regular-week-13")).not.toHaveAttribute("data-range");
+    expect(within(panel).getByTestId("timeline-slot-regular-week-12")).toHaveAttribute("data-range", "latest");
+
+    await user.click(within(panel).getByTestId("area-week-regular-week-13"));
+    await screen.findByTestId("week-area");
+    expect(screen.getByTestId("location")).toHaveTextContent("week=13&area=disruption-and-turnovers&end=12&len=2");
+    await user.click(screen.getByTestId(`game-row-${DAL_SEA}`));
+    await screen.findByTestId("claims-card");
+    expect(screen.getByTestId("location")).toHaveTextContent("area=disruption-and-turnovers&end=12&len=2");
+    await user.click(screen.getByRole("link", { name: "Back to Week 13" }));
+    await screen.findByTestId("week-area");
+    await user.click(screen.getByRole("link", { name: "Season" }));
+    expect(await screen.findByTestId("trend-ranges")).toHaveTextContent("Weeks 9–10 → Weeks 11–12");
+    expect(screen.getByTestId("location")).toHaveTextContent("view=trends&area=disruption-and-turnovers&end=12&len=2");
+    expect(screen.getByTestId("area-detail")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("compare-reset"));
+    expect(screen.getByTestId("location")).toHaveTextContent("report=2026&view=trends&area=disruption-and-turnovers");
+    expect(screen.getByTestId("location")).not.toHaveTextContent("end=");
+    expect(screen.getByTestId("trend-ranges")).toHaveTextContent("Weeks 6–9 → Weeks 10–13");
+    expect(screen.queryByTestId("compare-reset")).not.toBeInTheDocument();
+    expect(screen.getByTestId("area-detail")).toBeInTheDocument();
+  });
+
+  it("says so when a link's custom weeks are not in the report and shows the automatic comparison", async () => {
+    seasonOnly(TREND_WEEKS);
+    renderPreview("/admin/claim-health?report=2026&view=trends&end=30&len=4");
+    expect(await screen.findByTestId("trend-ranges")).toHaveTextContent("Weeks 6–9 → Weeks 10–13");
+    expect(screen.getByTestId("compare-fallback")).toBeInTheDocument();
+    expect(screen.getByTestId("compare-weeks")).not.toHaveTextContent("Custom comparison");
+  });
+
+  it("the selected area's timeline labels each gap, keeps a missing week in place and shows period rates from summed claims", async () => {
+    seasonOnly([WEEKS[0], ...TREND_WEEKS]);
+    renderPreview("/admin/claim-health?report=2026&view=trends&area=disruption-and-turnovers");
+    const timeline = await screen.findByTestId("weekly-timeline");
+    expect(within(timeline).getByTestId("timeline-range-earlier")).toHaveTextContent("Earlier range · Weeks 6–9 · 43.0% · 156/363 claims we could grade");
+    expect(within(timeline).getByTestId("timeline-range-latest")).toHaveTextContent("Later range · Weeks 10–13 · 37.5% · 130/347 claims we could grade");
+    expect(within(timeline).getByTestId("timeline-slot-regular-week-1")).toHaveAttribute("data-state", "no-claims");
+    expect(within(timeline).getByTestId("timeline-slot-regular-week-5")).toHaveAttribute("data-state", "no-report");
+    expect(within(timeline).getByTestId("timeline-slot-regular-week-14")).toHaveAttribute("data-state", "pending");
+    expect(within(timeline).getByTestId("timeline-slot-regular-week-9")).toHaveAttribute("data-range", "earlier");
+    const gaps = within(timeline).getByTestId("timeline-gaps");
+    expect(gaps).toHaveTextContent("Week 1 – No claims could be graded");
+    expect(gaps).toHaveTextContent("Week 5 × No report data");
+    expect(gaps).toHaveTextContent("Week 14 … Pending");
+    expect(within(timeline).getByTestId("timeline-chart")).toHaveAccessibleName(/Later range: Weeks 10–13 · 37\.5% · 130\/347\./);
+
+    const figures = screen.getByTestId("week-figures");
+    expect(within(figures).getByTestId("figures-range-latest")).toHaveTextContent("Later range · Weeks 10–13 · 37.5% · 130/347");
+    expect(within(figures).getByTestId("area-week-missing-regular-week-5")).toHaveTextContent("No report data");
+    expect(within(figures).queryByTestId("area-week-regular-week-5")).not.toBeInTheDocument();
+    expect(within(figures).getByTestId("area-week-regular-week-14")).toHaveTextContent("Pending");
+    expect(within(figures).getByTestId("area-week-regular-week-13")).toHaveTextContent("14 graded: 1 saved pregame · 14 reconstructed");
   });
 
   it("Claim Trends says so when eight closed weeks are not available and still lists season rates", async () => {

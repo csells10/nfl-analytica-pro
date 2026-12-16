@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ReactNode, type TouchEvent } from "react";
+import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode, type TouchEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   Ban,
@@ -20,6 +20,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useMe } from "@/lib/admin-api";
 import { formatGameDate } from "@/lib/game-display";
 import { ApiError } from "@/lib/nfl-api";
@@ -46,9 +47,9 @@ import {
   type WeekResponse,
 } from "@/lib/claim-health-season-api";
 import {
-  areaByWeek,
   areaFromSlug,
   areaSlug,
+  compareFromParams,
   findArea,
   formatCaptureTime,
   formatFraction,
@@ -61,12 +62,16 @@ import {
   weekFromParams,
   weekKey,
   weekRef,
-  type AreaWeekResult,
+  RANGE_LENGTHS,
+  type CompareChoice,
   type ReportView,
   type WeekRef,
 } from "@/lib/claim-health-preview";
 import {
+  areaTimeline,
+  comparisonOptions,
   coverageNote,
+  SLOT_STATE_LABEL,
   formatChange,
   outcomeBreakdown,
   thingsToWatch,
@@ -75,11 +80,23 @@ import {
   weekRangeLabel,
   type AreaTrend,
   type ChangeDirection,
+  type ValidationTrend,
   type WatchItem,
+  type WeekSlot,
+  type WeekSlotState,
 } from "@/lib/claim-health-trend";
 
 const LINK_FOCUS =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background";
+
+/** A custom comparison named in the address; carried on area, week and game links so the same weeks return. */
+const CompareContext = createContext<CompareChoice | null>(null);
+const DEFAULT_RANGE_LENGTH = 4;
+
+function useReportHref(): typeof previewHref {
+  const compare = useContext(CompareContext);
+  return useCallback((target = {}) => previewHref({ ...target, compare }), [compare]);
+}
 
 // ---------- Entry (admin gate) ----------
 
@@ -118,7 +135,10 @@ function LiveReport() {
   // The selected football area is address state only; an unknown value is ignored.
   const area = areaFromSlug(searchParams.get("area"));
 
+  const compare = compareFromParams(searchParams);
+
   return (
+    <CompareContext.Provider value={compare}>
     <div className="space-y-6">
       <ReportBanner data={data} />
       {gameId ? (
@@ -135,6 +155,7 @@ function LiveReport() {
         <SeasonLevel data={data} area={area} view={reportView(searchParams)} />
       )}
     </div>
+    </CompareContext.Provider>
   );
 }
 
@@ -220,13 +241,14 @@ function ReportBanner({ data }: { data: SeasonResponse }) {
 }
 
 function Breadcrumb({ week, game, area }: { week: WeekRef; game?: ReportGame; area: string | null }) {
+  const href = useReportHref();
   return (
     <nav aria-label="Preview levels" className="flex flex-wrap items-center gap-1 text-sm">
-      <CrumbLink to={previewHref({ area })}>Season</CrumbLink>
+      <CrumbLink to={href({ area })}>Season</CrumbLink>
       <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
       {game ? (
         <>
-          <CrumbLink to={previewHref({ week, area })}>{week.label}</CrumbLink>
+          <CrumbLink to={href({ week, area })}>{week.label}</CrumbLink>
           <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
           <span className="font-medium text-foreground" aria-current="page">
             {game.away_team} at {game.home_team}
@@ -673,6 +695,11 @@ function WatchCard({ item }: { item: WatchItem }) {
       <p className={cn(KICKER, "flex items-center gap-1.5 px-4 pt-3")}>
         <Icon className={cn("h-3.5 w-3.5 shrink-0", kind.tone)} aria-hidden />
         {kind.label}
+        {item.kind !== "saved-pregame" && item.mode === "historical" && (
+          <span className="rounded-sm border border-border px-1.5 text-[11px] font-normal normal-case tracking-normal text-muted-foreground">
+            Historical comparison
+          </span>
+        )}
       </p>
       {item.kind === "saved-pregame" ? (
         <Link
@@ -826,43 +853,35 @@ function PickDetails({ summary }: { summary: Summary }) {
 
 // ---------- 1b. Claim Trends ----------
 
-const TREND_GRID = "sm:grid-cols-[minmax(0,1.6fr)_repeat(3,minmax(5.5rem,1fr))_minmax(6.5rem,1fr)_1rem]";
+const TREND_GRID = "sm:grid-cols-[minmax(0,1.6fr)_repeat(2,minmax(5.5rem,1fr))_minmax(6.5rem,1fr)_minmax(5.5rem,1fr)_1rem]";
 const SEASON_ONLY_GRID = "sm:grid-cols-[minmax(0,1fr)_8rem_1rem]";
 const DIRECTION_LABEL: Record<ChangeDirection, string> = { up: "Up", down: "Down", flat: "No change" };
+const TAG = "rounded-sm border border-border px-1.5 text-[11px] font-normal text-muted-foreground";
+const SELECT =
+  "h-11 w-full rounded-md border border-input bg-background px-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-9";
+
+type ReadyTrend = Extract<ValidationTrend, { status: "ready" }>;
 
 /**
- * The four areas in one table: season rate, then the latest four closed
- * regular-season weeks against the four before them. The selected area's
- * outcome shares and weekly history sit together beneath it.
+ * Compare weeks, then the four areas in one table (the two compared ranges,
+ * the change, and the season to date). The selected area's takeaway, weekly
+ * timeline, grade breakdown and week-by-week figures sit beneath it.
  */
 function ClaimTrendsView({ data, area }: { data: SeasonResponse; area: string | null }) {
   const { summary, weeks } = data;
-  const trend = validationTrend(weeks);
+  const requested = useContext(CompareContext);
+  const trend = useMemo(() => validationTrend(weeks, requested), [weeks, requested]);
   const ready = trend.status === "ready" ? trend : null;
   const ranked = rankAreas(summary.areas);
   const selected = area ? findArea(ranked, area) : null;
-  const selectedTrend = ready && selected ? (ready.areas.find((entry) => entry.area === selected.area) ?? null) : null;
   const grid = ready ? TREND_GRID : SEASON_ONLY_GRID;
   return (
     <div className="space-y-4">
-      <section aria-labelledby="trend-heading" className={cn(SECTION_RULE, "space-y-2")} data-testid="validation-trend">
-        <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-          <h3 id="trend-heading" className="text-base font-semibold text-foreground">
-            Claim validation by area
-          </h3>
-          {ready && (
-            <p className="text-xs tabular-nums text-muted-foreground" data-testid="trend-ranges">
-              {weekRangeLabel(ready.earlier)} → {weekRangeLabel(ready.latest)}
-            </p>
-          )}
-        </div>
-        {trend.status === "unavailable" && (
-          <p className="text-sm text-muted-foreground" data-testid="trend-empty">
-            {trend.needed
-              ? `Not enough closed weeks to compare yet: ${weekRangeLabel(trend.needed)} must all be reported with every final game accounted for.`
-              : "Not enough closed weeks to compare yet: eight consecutive regular-season weeks are needed."}
-          </p>
-        )}
+      <CompareWeeks weeks={weeks} trend={trend} area={selected?.area ?? null} requested={requested} />
+      <section aria-labelledby="trend-heading" className="space-y-2" data-testid="validation-trend">
+        <h3 id="trend-heading" className="text-base font-semibold text-foreground">
+          Claim validation by area
+        </h3>
         {ranked.length === 0 ? (
           <Notice title="No claims could be graded yet." detail="No football area has a validation rate to show." />
         ) : (
@@ -872,7 +891,6 @@ function ClaimTrendsView({ data, area }: { data: SeasonResponse; area: string | 
               aria-hidden
             >
               <span>Area · lowest season rate first</span>
-              <span className="text-right">Season</span>
               {ready && (
                 <>
                   <span className="text-right">{weekRangeLabel(ready.earlier)}</span>
@@ -880,6 +898,7 @@ function ClaimTrendsView({ data, area }: { data: SeasonResponse; area: string | 
                   <span className="text-right">Change</span>
                 </>
               )}
+              <span className="text-right">Season to date</span>
               <span />
             </div>
             <ul className="divide-y divide-border">
@@ -887,9 +906,7 @@ function ClaimTrendsView({ data, area }: { data: SeasonResponse; area: string | 
                 <TrendRow
                   key={counts.area}
                   counts={counts}
-                  entry={ready?.areas.find((candidate) => candidate.area === counts.area) ?? null}
-                  earlierLabel={ready ? weekRangeLabel(ready.earlier) : null}
-                  latestLabel={ready ? weekRangeLabel(ready.latest) : null}
+                  trend={ready}
                   grid={grid}
                   selected={counts.area === selected?.area}
                 />
@@ -900,32 +917,206 @@ function ClaimTrendsView({ data, area }: { data: SeasonResponse; area: string | 
       </section>
 
       {selected ? (
-        <AreaPanel
-          counts={selected}
-          summary={summary}
-          weeks={weeks}
-          entry={selectedTrend}
-          earlierLabel={ready ? weekRangeLabel(ready.earlier) : null}
-          latestLabel={ready ? weekRangeLabel(ready.latest) : null}
-        />
+        <AreaPanel counts={selected} summary={summary} weeks={weeks} trend={trend} />
       ) : (
         ranked.length > 0 && (
           <p className="text-sm text-muted-foreground" data-testid="area-prompt">
-            Select an area to see what changed and its weekly history.
+            Select an area to see what changed and its weekly timeline.
           </p>
         )
       )}
 
       <p className="border-t border-border pt-3 text-xs text-muted-foreground" data-testid="trend-note">
         Rates are validated claims out of the claims we could grade.{" "}
-        {ready &&
-          `Each range sums its four weeks. The latest week stays out until the next week appears and its final games are accounted for. ${coverageNote(ready.earlier)} ${coverageNote(ready.latest)} A change describes these ranges only. `}
+        {ready && "Each range's rate comes from its summed claims, and a change describes these ranges only. "}
         {savedPregameEligible(summary) > 0 &&
-          `Season rates include ${savedPregameEligible(summary).toLocaleString()} saved-pregame claims. `}
+          `Season-to-date rates include ${savedPregameEligible(summary).toLocaleString()} saved-pregame claims. `}
         Areas are ranked by rate only; a low rank alone does not establish statistical significance or call for a model
         change.
       </p>
     </div>
+  );
+}
+
+const LENGTH_WORD: Record<number, string> = { 2: "two", 3: "three", 4: "four" };
+
+/** Why these ranges are on screen, in one or two plain sentences. */
+function comparisonReason(trend: ReadyTrend): string {
+  const ranges = `${weekRangeLabel(trend.earlier)} and ${weekRangeLabel(trend.latest)}`;
+  const blocker = trend.blocker ? ` ${trend.blocker}.` : "";
+  if (trend.mode === "custom") return `Custom comparison: ${LENGTH_WORD[trend.length]} weeks in each range, chosen here.`;
+  if (trend.mode === "held") return `Still comparing ${ranges}, the previous closed ranges.${blocker}`;
+  if (trend.mode === "historical") return `${ranges} are the most recent ranges with every final accounted for.${blocker}`;
+  return "The latest four closed weeks against the four before them.";
+}
+
+function sampleText(week: number, gradedFinals: number, claims: number): string {
+  return `Week ${week} has ${gradedFinals.toLocaleString()} graded ${gradedFinals === 1 ? "final" : "finals"} and ${claims.toLocaleString()} ${claims === 1 ? "claim" : "claims"} we could grade in the report so far`;
+}
+
+/** Which weeks are compared and why, with the control to change them. */
+function CompareWeeks({
+  weeks,
+  trend,
+  area,
+  requested,
+}: {
+  weeks: SeasonWeek[];
+  trend: ValidationTrend;
+  area: string | null;
+  requested: CompareChoice | null;
+}) {
+  const ready = trend.status === "ready" ? trend : null;
+  const custom = ready?.mode === "custom";
+  const newestOption = comparisonOptions(weeks, DEFAULT_RANGE_LENGTH).at(-1);
+  // The waiting week is named unless the custom ranges already include it.
+  const showWaiting = trend.waitingWeek !== null && !(custom && ready.provisional);
+  return (
+    <section aria-labelledby="compare-heading" className={cn(SECTION_RULE, "space-y-2")} data-testid="compare-weeks">
+      <h3 id="compare-heading" className={KICKER}>
+        Compare weeks
+      </h3>
+      <div className="space-y-1">
+        {ready ? (
+          <>
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="text-base font-semibold tabular-nums text-foreground" data-testid="trend-ranges">
+                {weekRangeLabel(ready.earlier)} → {weekRangeLabel(ready.latest)}
+              </span>
+              {custom && <span className={TAG}>Custom comparison</span>}
+              {ready.mode === "historical" && <span className={TAG}>Historical comparison</span>}
+              {ready.provisional && <span className={TAG}>Provisional</span>}
+            </p>
+            <p className="text-sm text-muted-foreground" data-testid="compare-reason">
+              {comparisonReason(ready)}
+            </p>
+            {ready.provisional && newestOption && (
+              <p className="text-sm text-muted-foreground" data-testid="compare-provisional">
+                Provisional: {sampleText(newestOption.endWeek, newestOption.gradedFinals, newestOption.claims)}, and the week
+                may still be in progress.
+              </p>
+            )}
+          </>
+        ) : (
+          trend.status === "unavailable" && (
+          <p className="text-sm text-muted-foreground" data-testid="trend-empty">
+            {trend.needed
+              ? `Not enough closed weeks to compare yet: ${weekRangeLabel(trend.needed)} must all be reported with every final game accounted for.`
+              : "Not enough closed weeks to compare yet: eight consecutive regular-season weeks are needed."}
+            {trend.blocker && ` ${trend.blocker}.`}
+          </p>
+          )
+        )}
+        {requested && !custom && (
+          <p className="text-sm text-muted-foreground" data-testid="compare-fallback">
+            The custom weeks in this link are not available in the report, so the automatic comparison is shown.
+          </p>
+        )}
+        {showWaiting && (
+          <p className="text-sm text-muted-foreground" data-testid="compare-waiting">
+            The automatic comparison waits for a later week to appear before including Week {trend.waitingWeek}.
+          </p>
+        )}
+        {ready && (
+          <p className="text-xs tabular-nums text-muted-foreground" data-testid="compare-coverage">
+            {coverageNote(ready.earlier)}. {coverageNote(ready.latest)}.
+          </p>
+        )}
+      </div>
+      <div className="flex flex-wrap items-start gap-x-4 gap-y-1">
+        <ChangeWeeks weeks={weeks} trend={ready} area={area} />
+        {requested && (
+          <Link
+            to={previewHref({ view: "trends", area })}
+            data-testid="compare-reset"
+            className={cn(
+              "inline-flex min-h-[44px] items-center rounded-sm text-sm text-muted-foreground underline decoration-border underline-offset-4 hover:text-foreground hover:decoration-primary",
+              LINK_FOCUS,
+            )}
+          >
+            Reset to latest
+          </Link>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Pick the later range's last week and the weeks per range; the ranges are previewed before they are applied. */
+function ChangeWeeks({ weeks, trend, area }: { weeks: SeasonWeek[]; trend: ReadyTrend | null; area: string | null }) {
+  const [length, setLength] = useState(trend?.length ?? DEFAULT_RANGE_LENGTH);
+  const options = comparisonOptions(weeks, length);
+  const [endWeek, setEndWeek] = useState(trend?.latest.lastWeek ?? options.at(-1)?.endWeek ?? 0);
+  if (options.length === 0) return null;
+  const option = options.find((candidate) => candidate.endWeek === endWeek) ?? options[options.length - 1];
+  const laterFirst = option.endWeek - length + 1;
+  return (
+    <details className="group min-w-0 flex-1 basis-64" data-testid="change-weeks">
+      <summary
+        className={cn(
+          "inline-flex min-h-[44px] cursor-pointer list-none items-center gap-1 rounded-sm text-sm font-medium text-foreground underline decoration-border underline-offset-4 hover:decoration-primary [&::-webkit-details-marker]:hidden",
+          LINK_FOCUS,
+        )}
+      >
+        Change weeks
+        <ChevronDown className="h-4 w-4 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden />
+      </summary>
+      <div className="mt-1 space-y-3 rounded-lg border border-border bg-card px-4 py-3">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="space-y-1 text-xs text-muted-foreground">
+            <span className="block">Later range ends at</span>
+            <select className={SELECT} value={option.endWeek} onChange={(event) => setEndWeek(Number(event.target.value))}>
+              {options.map((candidate) => (
+                <option key={candidate.endWeek} value={candidate.endWeek} disabled={!candidate.available}>
+                  Week {candidate.endWeek}
+                  {candidate.reason ? ` · ${candidate.reason}` : candidate.provisional ? " · provisional" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="space-y-1 text-xs text-muted-foreground">
+            <span className="block">Weeks per range</span>
+            <select className={SELECT} value={length} onChange={(event) => setLength(Number(event.target.value))}>
+              {RANGE_LENGTHS.map((value) => (
+                <option key={value} value={value}>
+                  {value} weeks
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <p className="text-sm text-foreground" data-testid="compare-preview" aria-live="polite">
+          {option.available ? (
+            <>
+              <span className="font-medium tabular-nums">
+                {weekRangeLabel({ firstWeek: laterFirst - length, lastWeek: laterFirst - 1 })} →{" "}
+                {weekRangeLabel({ firstWeek: laterFirst, lastWeek: option.endWeek })}
+              </span>
+              {option.provisional && (
+                <span className="block text-xs text-muted-foreground">
+                  Provisional: {sampleText(option.endWeek, option.gradedFinals, option.claims)}.
+                </span>
+              )}
+            </>
+          ) : (
+            <span className="text-muted-foreground">
+              Week {option.endWeek} cannot end the later range: {option.reason}.
+            </span>
+          )}
+        </p>
+        {option.available ? (
+          <Button asChild size="sm" className="min-h-[44px] sm:min-h-9">
+            <Link to={previewHref({ view: "trends", area, compare: { endWeek: option.endWeek, length } })} data-testid="compare-apply">
+              Apply
+            </Link>
+          </Button>
+        ) : (
+          <Button type="button" size="sm" disabled className="min-h-[44px] sm:min-h-9">
+            Apply
+          </Button>
+        )}
+      </div>
+    </details>
   );
 }
 
@@ -949,76 +1140,79 @@ function TrendCell({
 
 function TrendRow({
   counts,
-  entry,
-  earlierLabel,
-  latestLabel,
+  trend,
   grid,
   selected,
 }: {
   counts: AreaCounts;
-  entry: AreaTrend | null;
-  earlierLabel: string | null;
-  latestLabel: string | null;
+  trend: ReadyTrend | null;
   grid: string;
   selected: boolean;
 }) {
   const { area } = counts;
+  const href = useReportHref();
+  const entry = trend?.areas.find((candidate) => candidate.area === area) ?? null;
   const change = entry ? formatChange(entry.changePoints) : null;
   return (
     <li data-testid={`trend-row-${areaSlug(area)}`}>
       <Link
-        to={previewHref({ view: "trends", area: selected ? null : area })}
+        to={href({ view: "trends", area: selected ? null : area })}
         aria-expanded={selected}
         data-testid={`area-row-${areaSlug(area)}`}
         className={cn(
           grid,
-          "grid min-h-[44px] grid-cols-3 items-center gap-x-3 gap-y-1.5 px-4 py-2.5 hover:bg-muted/40 sm:gap-x-4",
+          "grid min-h-[44px] grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-4 py-2.5 hover:bg-muted/40 sm:gap-x-4",
           selected && "bg-muted/50",
           LINK_FOCUS,
         )}
       >
-        <span className="col-span-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-medium text-foreground sm:order-1 sm:col-span-1">
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-medium text-foreground sm:order-1">
           {area}
           {entry?.largestDrop && (
             <span className="rounded-sm border border-accent-warm/50 bg-accent-warm/15 px-1.5 text-[11px] font-medium text-accent-warm-foreground">
               Largest drop
             </span>
           )}
-          {selected && (
-            <span className="rounded-sm border border-border px-1.5 text-[11px] font-normal text-muted-foreground">
-              Selected
-            </span>
-          )}
+          {selected && <span className={TAG}>Selected</span>}
         </span>
-        {change && (
+        {change ? (
           <span
-            className="flex flex-wrap items-baseline justify-end gap-x-1.5 text-sm tabular-nums sm:order-5"
+            className="flex flex-wrap items-baseline justify-end gap-x-1.5 text-sm tabular-nums sm:order-4"
             data-testid="trend-change"
           >
             <span className="sr-only">Change</span>
             <span className={cn("text-foreground", entry?.largestDrop ? "font-semibold" : "font-medium")}>{change.text}</span>
             {change.direction && <span className="text-xs text-muted-foreground">{DIRECTION_LABEL[change.direction]}</span>}
+            {trend?.provisional && <span className="text-xs text-muted-foreground">· Provisional</span>}
           </span>
+        ) : (
+          <span className="text-sm tabular-nums text-foreground sm:hidden">{formatFraction(counts.validation_rate)}</span>
         )}
-        <TrendCell label="Season" {...claimRate(counts)} className={cn("sm:order-2", !entry && "text-right")} />
-        {entry && earlierLabel && latestLabel && (
+        {/* Phones: both period rates on one line; the counts are in the selected area's panel. */}
+        <span className="col-span-2 text-xs tabular-nums text-muted-foreground sm:hidden" data-testid="trend-compact">
+          {entry && trend
+            ? `${formatFraction(entry.earlier.rate)} → ${formatFraction(entry.latest.rate)} · ${weekRangeLabel(trend.earlier)} to ${weekRangeLabel(trend.latest)}`
+            : `Season to date · ${counts.validated.toLocaleString()}/${counts.eligible.toLocaleString()}`}
+        </span>
+        {entry && trend && (
           <>
             <TrendCell
-              label={earlierLabel}
+              label={weekRangeLabel(trend.earlier)}
               rate={entry.earlier.rate}
               numerator={entry.earlier.validated}
               denominator={entry.earlier.eligible}
-              className="sm:order-3"
+              className="hidden sm:order-2 sm:block"
             />
             <TrendCell
-              label={latestLabel}
+              label={weekRangeLabel(trend.latest)}
               rate={entry.latest.rate}
               numerator={entry.latest.validated}
               denominator={entry.latest.eligible}
-              className="sm:order-4"
+              className="hidden sm:order-3 sm:block"
             />
           </>
         )}
+        <TrendCell label="Season to date" {...claimRate(counts)} className="hidden sm:order-5 sm:block" />
         <ChevronDown
           className={cn("hidden h-4 w-4 text-muted-foreground transition-transform sm:order-6 sm:block", selected && "rotate-180")}
           aria-hidden
@@ -1028,23 +1222,42 @@ function TrendRow({
   );
 }
 
-/** The selected area: what changed between the two ranges, then its weekly history. */
+/** A section that starts open on wider screens and collapsed on phones. */
+function Expandable({ label, testId, className, children }: { label: string; testId: string; className?: string; children: ReactNode }) {
+  const isMobile = useIsMobile();
+  return (
+    <details open={!isMobile} className={cn("group min-w-0", className)} data-testid={testId}>
+      <summary
+        className={cn(
+          "flex min-h-[44px] cursor-pointer list-none items-center justify-between gap-2 rounded-sm border-t border-border [&::-webkit-details-marker]:hidden",
+          LINK_FOCUS,
+        )}
+      >
+        <span className={KICKER}>{label}</span>
+        <ChevronDown className="h-4 w-4 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden />
+      </summary>
+      <div className="space-y-3 pb-1">{children}</div>
+    </details>
+  );
+}
+
+/** The selected area: the takeaway, one weekly timeline, then the grade breakdown and week-by-week figures. */
 function AreaPanel({
   counts,
   summary,
   weeks,
-  entry,
-  earlierLabel,
-  latestLabel,
+  trend,
 }: {
   counts: AreaCounts;
   summary: Summary;
   weeks: SeasonWeek[];
-  entry: AreaTrend | null;
-  earlierLabel: string | null;
-  latestLabel: string | null;
+  trend: ValidationTrend;
 }) {
   const { area } = counts;
+  const ready = trend.status === "ready" ? trend : null;
+  const entry = ready?.areas.find((candidate) => candidate.area === area) ?? null;
+  const slots = useMemo(() => areaTimeline(weeks, area, trend), [weeks, area, trend]);
+  const takeaway = entry ? whatChangedSummary(entry) : null;
   return (
     <div
       role="region"
@@ -1053,16 +1266,37 @@ function AreaPanel({
       className="rounded-lg border border-l-2 border-border border-l-foreground/40 bg-muted/40 px-4 py-4 sm:mx-3"
     >
       <h3 className="text-base font-semibold text-foreground">{area}</h3>
-      <div className="mt-3 grid gap-x-8 gap-y-5 lg:grid-cols-2">
-        {entry && earlierLabel && latestLabel ? (
-          <WhatChanged entry={entry} earlierLabel={earlierLabel} latestLabel={latestLabel} />
-        ) : (
-          <section className="space-y-2" data-testid="what-changed">
-            <h4 className={KICKER}>What changed?</h4>
+      <div className="mt-3 grid gap-x-8 gap-y-4 lg:grid-cols-2">
+        <section aria-labelledby="what-changed-heading" className="space-y-2" data-testid="what-changed">
+          <h4 id="what-changed-heading" className={KICKER}>
+            What changed?
+          </h4>
+          {ready && entry ? (
+            <>
+              {takeaway && (
+                <p className="text-sm leading-relaxed text-foreground" data-testid="what-changed-summary">
+                  {takeaway}
+                </p>
+              )}
+              <p className="text-xs tabular-nums text-muted-foreground">
+                {weekRangeLabel(ready.earlier)} against {weekRangeLabel(ready.latest)}
+                {ready.provisional && " · Provisional"}
+              </p>
+            </>
+          ) : (
             <p className="text-sm text-muted-foreground">Not enough closed weeks to compare two ranges yet.</p>
-          </section>
+          )}
+        </section>
+        <WeeklyTimeline area={area} slots={slots} trend={ready} entry={entry} />
+        {ready && entry && (
+          <Expandable label="Grade breakdown" testId="grade-breakdown" className="lg:col-start-1 lg:row-start-2">
+            <GradeBreakdown entry={entry} earlierLabel={weekRangeLabel(ready.earlier)} latestLabel={weekRangeLabel(ready.latest)} />
+          </Expandable>
         )}
-        <WeeklyHistory counts={counts} summary={summary} weeks={weeks} />
+        <Expandable label={`Week-by-week figures (${slots.length})`} testId="week-figures" className="lg:col-span-2">
+          <WeekFigures area={area} slots={slots} trend={ready} entry={entry} />
+        </Expandable>
+        <SeasonToDate counts={counts} summary={summary} weeks={weeks} />
       </div>
     </div>
   );
@@ -1145,24 +1379,16 @@ function OutcomeCell({ label, rate, count, eligible }: { label: string; rate: nu
   );
 }
 
-function WhatChanged({ entry, earlierLabel, latestLabel }: { entry: AreaTrend; earlierLabel: string; latestLabel: string }) {
+function GradeBreakdown({ entry, earlierLabel, latestLabel }: { entry: AreaTrend; earlierLabel: string; latestLabel: string }) {
   const outcomes = outcomeBreakdown(entry);
-  const summary = whatChangedSummary(entry);
   return (
-    <section aria-labelledby="what-changed-heading" className="space-y-3" data-testid="what-changed">
-      <h4 id="what-changed-heading" className={KICKER}>
-        What changed?
-      </h4>
-      {summary && (
-        <p className="text-sm leading-relaxed text-foreground" data-testid="what-changed-summary">
-          {summary}
-        </p>
-      )}
+    <>
       <div className="space-y-2">
         <div>
           <h5 className="text-sm font-semibold text-foreground">How the claims were graded</h5>
           <p className="text-xs text-muted-foreground">
             Each bar is all claims we could grade in that period. Claims without enough postgame evidence are left out.
+            The counts describe the arithmetic, not a cause.
           </p>
         </div>
         <ShareBar
@@ -1216,10 +1442,7 @@ function WhatChanged({ entry, earlierLabel, latestLabel }: { entry: AreaTrend; e
           );
         })}
       </div>
-      <p className="text-xs text-muted-foreground">
-        Each percentage is a share of the same graded claims in its period. The counts describe the arithmetic, not a cause.
-      </p>
-    </section>
+    </>
   );
 }
 
@@ -1229,15 +1452,245 @@ const SEASON_OUTCOMES: ReadonlyArray<{ key: OutcomeKey; label: string }> = [
   { key: "neutral_mixed", label: "Neutral / mixed" },
 ];
 
-function WeeklyHistory({ counts, summary, weeks }: { counts: AreaCounts; summary: Summary; weeks: SeasonWeek[] }) {
+/** The three kinds of gap, each with its own outline and mark; the key beneath names every gap week in words. */
+const GAP_STYLE: Record<Exclude<WeekSlotState, "rate">, { mark: string; box: string }> = {
+  "no-report": { mark: "×", box: "border border-dotted border-muted-foreground/50" },
+  pending: { mark: "…", box: "border border-dashed border-muted-foreground/70 bg-muted/60" },
+  "no-claims": {
+    mark: "–",
+    box: "border border-border bg-[repeating-linear-gradient(135deg,hsl(var(--muted-foreground)/0.35)_0_1px,transparent_1px_5px)]",
+  },
+};
+
+const RANGE_NAME = { earlier: "Earlier range", latest: "Later range" } as const;
+
+function rangeSummary(trend: ReadyTrend, entry: AreaTrend, range: "earlier" | "latest"): string {
+  const rate = entry[range];
+  return `${weekRangeLabel(trend[range])} · ${formatFraction(rate.rate)} · ${rate.validated.toLocaleString()}/${rate.eligible.toLocaleString()}`;
+}
+
+/** One column per week in order, with both compared ranges shaded and every gap kept in its place. */
+function WeeklyTimeline({
+  area,
+  slots,
+  trend,
+  entry,
+}: {
+  area: string;
+  slots: WeekSlot[];
+  trend: ReadyTrend | null;
+  entry: AreaTrend | null;
+}) {
+  const columns = { gridTemplateColumns: `repeat(${slots.length}, minmax(0, 1fr))` };
+  const gaps = slots.filter((slot) => slot.state !== "rate");
+  const ranges = trend && entry ? (["earlier", "latest"] as const) : [];
+  const description = [
+    `Share of ${area} claims that held up in each of ${slots.length} weeks.`,
+    ...ranges.map((range) => (trend && entry ? `${RANGE_NAME[range]}: ${rangeSummary(trend, entry, range)}.` : "")),
+    gaps.length > 0 ? `Gaps: ${gaps.map((slot) => `${slot.label}, ${SLOT_STATE_LABEL[slot.state as keyof typeof SLOT_STATE_LABEL]}`).join("; ")}.` : "",
+  ].join(" ");
+  return (
+    <section
+      aria-labelledby="timeline-heading"
+      className="min-w-0 space-y-2 lg:col-start-2 lg:row-span-2 lg:row-start-1"
+      data-testid="weekly-timeline"
+    >
+      <h4 id="timeline-heading" className={KICKER}>
+        Weekly timeline
+      </h4>
+      <p className="text-xs text-muted-foreground">
+        Share of claims that held up each week.
+        {ranges.length > 0 && " Shaded weeks are the two compared ranges; the line across each is that range's rate from its summed claims."}
+      </p>
+      <div role="img" aria-label={description} className="space-y-1" data-testid="timeline-chart">
+        {trend && entry && (
+          <div className="grid" style={columns} aria-hidden>
+            {ranges.map((range) => (
+              <span
+                key={range}
+                className="truncate border-b border-foreground/40 pb-0.5 text-center text-[11px] leading-tight tabular-nums text-foreground"
+                style={{ gridColumn: `${trend[range].firstWeek} / span ${trend.length}` }}
+              >
+                <span className="block truncate">Wk {trend[range].firstWeek}–{trend[range].lastWeek}</span>
+                <span className="block font-semibold">{formatFraction(entry[range].rate)}</span>
+              </span>
+            ))}
+          </div>
+        )}
+        <div className="grid h-28 border-b border-border" style={columns} aria-hidden>
+          {slots.map((slot) => {
+            const periodRate = slot.range && entry ? entry[slot.range].rate : null;
+            return (
+              <span
+                key={slot.key}
+                data-testid={`timeline-slot-${slot.key}`}
+                data-state={slot.state}
+                data-range={slot.range ?? undefined}
+                className={cn("relative h-full", slot.range && "bg-primary/10")}
+              >
+                {slot.state === "rate" ? (
+                  <span
+                    className={cn("absolute inset-x-[18%] bottom-0 rounded-t-[2px]", slot.range ? "bg-primary" : "bg-primary/45")}
+                    style={{ height: `${(slot.counts?.validation_rate ?? 0) * 100}%` }}
+                  />
+                ) : (
+                  <span
+                    className={cn(
+                      "absolute inset-x-[12%] inset-y-0 flex items-center justify-center rounded-[2px] text-[11px] text-muted-foreground",
+                      GAP_STYLE[slot.state].box,
+                    )}
+                  >
+                    {GAP_STYLE[slot.state].mark}
+                  </span>
+                )}
+                {periodRate !== null && (
+                  <span className="absolute inset-x-0 border-t border-foreground/70" style={{ bottom: `${periodRate * 100}%` }} />
+                )}
+              </span>
+            );
+          })}
+        </div>
+        <div className="grid text-center text-[10px] tabular-nums text-muted-foreground" style={columns} aria-hidden>
+          {slots.map((slot) => (
+            <span key={slot.key} className="truncate">
+              {slot.short}
+            </span>
+          ))}
+        </div>
+        <div className="grid justify-items-center" style={columns} aria-hidden>
+          {slots.map((slot) => (
+            <span
+              key={slot.key}
+              data-evidence={slot.savedPregameGraded > 0 ? "saved_pregame" : slot.reconstructedGraded > 0 ? "reconstructed" : undefined}
+              className={cn(
+                "h-1.5 w-1.5 rounded-full",
+                slot.savedPregameGraded > 0 ? "bg-primary" : slot.reconstructedGraded > 0 ? "bg-level-moderate" : "bg-transparent",
+              )}
+            />
+          ))}
+        </div>
+      </div>
+      <ul className="space-y-1 text-xs text-muted-foreground" data-testid="timeline-key">
+        {trend &&
+          entry &&
+          ranges.map((range) => (
+            <li key={range} className="tabular-nums" data-testid={`timeline-range-${range}`}>
+              <span className="font-medium text-foreground">{RANGE_NAME[range]}</span> · {rangeSummary(trend, entry, range)} claims
+              we could grade
+            </li>
+          ))}
+        <li className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span className="flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-primary" aria-hidden /> Saved pregame games graded that week
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-level-moderate" aria-hidden /> Reconstructed only
+          </span>
+        </li>
+        {gaps.length > 0 && (
+          <li data-testid="timeline-gaps">
+            <span className="font-medium text-foreground">Gaps</span> ·{" "}
+            {gaps.map((slot, index) => (
+              <span key={slot.key}>
+                {index > 0 && "; "}
+                {slot.label} {GAP_STYLE[slot.state as keyof typeof GAP_STYLE].mark}{" "}
+                {SLOT_STATE_LABEL[slot.state as keyof typeof SLOT_STATE_LABEL]}
+              </span>
+            ))}
+          </li>
+        )}
+      </ul>
+    </section>
+  );
+}
+
+const FIGURE_ROW =
+  "grid min-h-[44px] grid-cols-[minmax(0,1fr)_auto_1rem] items-center gap-x-3 gap-y-0.5 px-3 py-2 sm:grid-cols-[6.5rem_11rem_minmax(0,1fr)_1rem]";
+
+function evidenceMix(slot: WeekSlot): string | null {
+  if (slot.graded === 0) return null;
+  return `${slot.graded.toLocaleString()} graded: ${slot.savedPregameGraded.toLocaleString()} saved pregame · ${slot.reconstructedGraded.toLocaleString()} reconstructed`;
+}
+
+/** Exact figures for every week, each linking to that week with the area kept. */
+function WeekFigures({
+  area,
+  slots,
+  trend,
+  entry,
+}: {
+  area: string;
+  slots: WeekSlot[];
+  trend: ReadyTrend | null;
+  entry: AreaTrend | null;
+}) {
+  return (
+    <ul className="divide-y divide-border overflow-hidden rounded-md border border-border bg-card">
+      {slots.map((slot, index) => {
+        const opensRange = slot.range && slot.range !== slots[index - 1]?.range ? slot.range : null;
+        return (
+          <li key={slot.key}>
+            {opensRange && trend && entry && (
+              <p className="border-b border-border bg-primary/10 px-3 py-1.5 text-xs tabular-nums text-foreground" data-testid={`figures-range-${opensRange}`}>
+                <span className="font-semibold">{RANGE_NAME[opensRange]}</span> · {rangeSummary(trend, entry, opensRange)}
+              </p>
+            )}
+            <WeekFigureRow area={area} slot={slot} />
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function WeekFigureRow({ area, slot }: { area: string; slot: WeekSlot }) {
+  const href = useReportHref();
+  const mix = evidenceMix(slot);
+  const cells = (
+    <>
+      <span className="text-sm font-medium text-foreground">{slot.label}</span>
+      <span className="text-right text-sm sm:text-left">
+        {slot.state === "rate" && slot.counts ? (
+          <RateWithCounts {...claimRate(slot.counts)} />
+        ) : (
+          <span className="text-xs text-muted-foreground">{SLOT_STATE_LABEL[slot.state as keyof typeof SLOT_STATE_LABEL]}</span>
+        )}
+      </span>
+      <span className="order-last col-span-3 text-xs tabular-nums text-muted-foreground sm:order-none sm:col-span-1">
+        {slot.state === "pending" && slot.week ? pendingText(slot.week.summary) : mix}
+      </span>
+    </>
+  );
+  if (!slot.week) {
+    return (
+      <div className={FIGURE_ROW} data-testid={`area-week-missing-${slot.key}`}>
+        {cells}
+        <span />
+      </div>
+    );
+  }
+  return (
+    <Link
+      to={href({ week: weekRef(slot.week), area })}
+      data-testid={`area-week-${slot.key}`}
+      className={cn(FIGURE_ROW, "hover:bg-muted/40", LINK_FOCUS)}
+    >
+      {cells}
+      <ChevronRight className="h-4 w-4 text-muted-foreground sm:order-last" aria-hidden />
+    </Link>
+  );
+}
+
+/** The area's whole-season totals, kept apart from the two compared ranges. */
+function SeasonToDate({ counts, summary, weeks }: { counts: AreaCounts; summary: Summary; weeks: SeasonWeek[] }) {
   const { area } = counts;
   const { lowest, gradedWeeks } = lowestWeekCount(weeks, area);
   return (
-    <section aria-labelledby="weekly-history-heading" className="space-y-3" data-testid="weekly-history">
-      <h4 id="weekly-history-heading" className={KICKER}>
-        Weekly history
+    <section aria-labelledby="season-to-date-heading" className="space-y-2 border-t border-border pt-3 lg:col-span-2" data-testid="season-to-date">
+      <h4 id="season-to-date-heading" className={KICKER}>
+        Season to date · all weeks
       </h4>
-      <dl className="grid grid-cols-3 divide-x divide-border border-y border-border py-2">
+      <dl className="grid grid-cols-3 divide-x divide-border">
         {SEASON_OUTCOMES.map(({ key, label }) => (
           <div key={key} className="px-3 first:pl-0" data-testid={`outcome-${key}`}>
             <dt className="text-xs text-muted-foreground">{label}</dt>
@@ -1256,55 +1709,7 @@ function WeeklyHistory({ counts, summary, weeks }: { counts: AreaCounts; summary
         </p>
         <SavedPregameNote count={savedPregameEligible(summary, area)} />
       </div>
-      <ul className="divide-y divide-border overflow-hidden rounded-md border border-border bg-card">
-        {areaByWeek(weeks, area).map((result) => (
-          <li key={weekKey(weekRef(result.week))}>
-            <AreaWeekRow area={area} result={result} />
-          </li>
-        ))}
-      </ul>
     </section>
-  );
-}
-
-function AreaWeekRow({ area, result }: { area: string; result: AreaWeekResult }) {
-  const week = weekRef(result.week);
-  const counts = result.counts && result.counts.eligible > 0 ? result.counts : null;
-  const lowestNote = result.lowest ? "Lowest area this week" : null;
-  return (
-    <Link
-      to={previewHref({ week, area })}
-      data-testid={`area-week-${weekKey(week)}`}
-      className={cn(
-        "grid min-h-[44px] grid-cols-[minmax(0,1fr)_auto_1rem] items-center gap-x-3 gap-y-1.5 px-3 py-2 hover:bg-muted/40 sm:grid-cols-[4rem_minmax(0,1fr)_auto_1rem]",
-        LINK_FOCUS,
-      )}
-    >
-      <span className="flex flex-wrap items-baseline gap-x-2 text-sm font-medium text-foreground">
-        {week.label}
-        {lowestNote && <span className="text-[11px] font-normal text-muted-foreground sm:hidden">{lowestNote}</span>}
-      </span>
-      <span className="order-last col-span-3 flex flex-col gap-1 sm:order-none sm:col-span-1">
-        {counts ? (
-          <RateBar rate={counts.validation_rate} />
-        ) : (
-          <span className="text-xs text-muted-foreground">No claims could be graded</span>
-        )}
-        {lowestNote && (
-          <span className="hidden text-[11px] leading-none text-muted-foreground sm:block">{lowestNote}</span>
-        )}
-      </span>
-      <span className="text-sm">
-        {counts ? (
-          <RateWithCounts {...claimRate(counts)} />
-        ) : (
-          <span className="font-medium text-foreground" aria-label="No validation rate">
-            —
-          </span>
-        )}
-      </span>
-      <ChevronRight className="h-4 w-4 text-muted-foreground" aria-hidden />
-    </Link>
   );
 }
 
@@ -1506,6 +1911,7 @@ function WeekScope({ week, area }: { week: WeekRef; area: string | null }) {
 }
 
 function WeekDetail({ data, week, area }: { data: WeekResponse; week: WeekRef; area: string | null }) {
+  const href = useReportHref();
   const { summary, games } = data;
   const nothingGraded = summary.graded === 0;
   const areaCounts = area ? findArea(summary.areas, area) : null;
@@ -1560,7 +1966,7 @@ function WeekDetail({ data, week, area }: { data: WeekResponse; week: WeekRef; a
                   }
                 />
                 <Link
-                  to={previewHref({ week })}
+                  to={href({ week })}
                   className={cn(
                     "inline-flex min-h-[44px] items-center rounded-sm text-sm text-muted-foreground underline decoration-border underline-offset-4 hover:text-foreground hover:decoration-primary",
                     LINK_FOCUS,
@@ -1690,10 +2096,11 @@ function ClaimsCell({ game, area }: { game: ReportGame; area: string | null }) {
 }
 
 function GameRow({ game, area }: { game: ReportGame; area: string | null }) {
+  const href = useReportHref();
   return (
     <li className="border-b border-border last:border-b-0">
       <Link
-        to={previewHref({ gameId: game.game_id, area })}
+        to={href({ gameId: game.game_id, area })}
         data-testid={`game-row-${game.game_id}`}
         data-report-status={game.report_status}
         className={cn(
@@ -1791,6 +2198,7 @@ function CaptureDetails({ capture }: { capture: GameCapture }) {
 }
 
 function GameDetail({ game, area }: { game: ReportGameDetail; area: string | null }) {
+  const href = useReportHref();
   const counts = game.claim_counts;
   const outcome = game.pick_outcome;
   const inputsUnavailable = game.evidence_source === "unavailable" || game.report_status === "unavailable";
@@ -1799,7 +2207,7 @@ function GameDetail({ game, area }: { game: ReportGameDetail; area: string | nul
   return (
     <div className="space-y-6">
       <Link
-        to={previewHref({ week: weekRef(game), area })}
+        to={href({ week: weekRef(game), area })}
         className={cn(
           "inline-flex min-h-[44px] items-center gap-1 rounded-sm text-sm text-muted-foreground hover:text-foreground",
           LINK_FOCUS,

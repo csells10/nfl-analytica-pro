@@ -1,18 +1,40 @@
 // 2026 claim-health report — claim validation trend.
-// Compares the latest four closed regular-season weeks with the four before
-// them, per football area. Each window's rate is its summed validated claims
-// over its summed eligible claims; weekly percentages are never averaged.
-import type { SeasonWeek } from "@/lib/claim-health-season-api";
-import { FOOTBALL_AREAS, findArea, formatFraction, regularWeekNumber, shareOf, weekPhase, weekRef } from "@/lib/claim-health-preview";
+// Compares two adjacent, equal-length ranges of regular-season weeks per
+// football area: by default the latest four closed weeks and the four before.
+// Each window's rate is its summed validated claims over its summed eligible claims; weekly percentages are never averaged.
+import type { AreaCounts, SeasonWeek } from "@/lib/claim-health-season-api";
+import {
+  FOOTBALL_AREAS,
+  findArea,
+  formatFraction,
+  regularWeekNumber,
+  shareOf,
+  weekKey,
+  weekPhase,
+  weekRef,
+  type CompareChoice,
+} from "@/lib/claim-health-preview";
 
-const WINDOW_WEEKS = 4;
+const DEFAULT_LENGTH = 4;
+
+export type { CompareChoice };
+
+/**
+ * How the compared ranges were chosen: the latest closed weeks, the previous
+ * ranges held while the newest closed week is not ready (one week behind),
+ * older ranges still (historical), or ranges the reader picked.
+ */
+export type ComparisonMode = "latest" | "held" | "historical" | "custom";
 
 export interface TrendWindow {
   firstWeek: number;
   lastWeek: number;
-  /** Graded games across the window, and how many of them were saved pregame. */
+  /** Graded games across the window, split by evidence source. */
   graded: number;
   savedPregameGraded: number;
+  reconstructedGraded: number;
+  /** Claims we could grade across the window, all areas. */
+  claims: number;
 }
 
 export interface WindowRate {
@@ -33,15 +55,46 @@ export interface AreaTrend {
   largestDrop: boolean;
 }
 
+interface TrendContext {
+  /** Why the latest closed weeks cannot be compared yet, e.g. "Week 14 has 1 pending final". */
+  blocker: string | null;
+  /** The newest regular-season week, while no later week has appeared to close it. */
+  waitingWeek: number | null;
+}
+
 export type ValidationTrend =
-  | { status: "ready"; earlier: TrendWindow; latest: TrendWindow; areas: AreaTrend[] }
-  /** `needed` names the eight weeks the comparison is waiting on, when that range exists. */
-  | { status: "unavailable"; needed: { firstWeek: number; lastWeek: number } | null };
+  | ({
+      status: "ready";
+      mode: ComparisonMode;
+      /** Weeks in each range. */
+      length: number;
+      /** True when the later range includes a week no later week has closed yet. */
+      provisional: boolean;
+      earlier: TrendWindow;
+      latest: TrendWindow;
+      areas: AreaTrend[];
+    } & TrendContext)
+  /** `needed` names the weeks the comparison is waiting on, when that range exists. */
+  | ({ status: "unavailable"; needed: { firstWeek: number; lastWeek: number } | null } & TrendContext);
+
+function plural(count: number, noun: string): string {
+  return `${count.toLocaleString()} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+/** Why a week's grades are not ready to compare; null when every final is graded or marked unavailable. */
+function weekBlocker(week: SeasonWeek | undefined, number: number): string | null {
+  if (!week) return `Week ${number} has no report data`;
+  const { finals, graded, unavailable, pending_final, pending_grading } = week.summary;
+  if (pending_final > 0) return `Week ${number} has ${plural(pending_final, "pending final")}`;
+  if (pending_grading > 0) return `Week ${number} has ${plural(pending_grading, "game")} pending grading`;
+  if (finals === 0) return `Week ${number} has no final games yet`;
+  if (graded + unavailable !== finals) return `Week ${number} has finals that are neither graded nor marked unavailable`;
+  return null;
+}
 
 /** Every final game accounted for: graded or unavailable, none pending. */
 function isAccountedFor(week: SeasonWeek): boolean {
-  const { finals, graded, unavailable, pending_final, pending_grading } = week.summary;
-  return finals > 0 && pending_final === 0 && pending_grading === 0 && graded + unavailable === finals;
+  return weekBlocker(week, 0) === null;
 }
 
 function regularWeeksByNumber(weeks: SeasonWeek[]): Map<number, SeasonWeek> {
@@ -54,20 +107,40 @@ function regularWeeksByNumber(weeks: SeasonWeek[]): Map<number, SeasonWeek> {
 }
 
 /**
- * The newest regular-season week the report shows to be past: the newest one
- * when a postseason week has appeared, otherwise the one before the newest.
+ * Closure, separate from grading readiness: the newest regular-season week the
+ * report shows to be past. That is the newest one when a postseason week has
+ * appeared, otherwise the one before the newest.
  */
 function lastClosedWeek(weeks: SeasonWeek[], newest: number): number {
   const postseasonSeen = weeks.some((week) => weekPhase(week.season_phase) === "postseason");
   return postseasonSeen ? newest : newest - 1;
 }
 
+/** The newest week in a contiguous range that is not ready; null when every week is. */
+function rangeBlocker(byNumber: Map<number, SeasonWeek>, firstWeek: number, lastWeek: number): string | null {
+  if (firstWeek < 1) return "Not enough earlier weeks";
+  for (let number = lastWeek; number >= firstWeek; number -= 1) {
+    const blocker = weekBlocker(byNumber.get(number), number);
+    if (blocker) return blocker;
+  }
+  return null;
+}
+
+function weeksInRange(byNumber: Map<number, SeasonWeek>, firstWeek: number, length: number): SeasonWeek[] {
+  return Array.from({ length }, (_, index) => byNumber.get(firstWeek + index)).filter(
+    (week): week is SeasonWeek => week !== undefined,
+  );
+}
+
 function windowOf(weeks: SeasonWeek[], firstWeek: number): TrendWindow {
+  const sum = (pick: (week: SeasonWeek) => number) => weeks.reduce((total, week) => total + pick(week), 0);
   return {
     firstWeek,
     lastWeek: firstWeek + weeks.length - 1,
-    graded: weeks.reduce((sum, week) => sum + week.summary.graded, 0),
-    savedPregameGraded: weeks.reduce((sum, week) => sum + week.summary.by_evidence.saved_pregame.graded, 0),
+    graded: sum((week) => week.summary.graded),
+    savedPregameGraded: sum((week) => week.summary.by_evidence.saved_pregame.graded),
+    reconstructedGraded: sum((week) => week.summary.by_evidence.reconstructed.graded),
+    claims: sum((week) => week.summary.claims.eligible),
   };
 }
 
@@ -84,35 +157,168 @@ function changeInPoints(earlier: WindowRate, latest: WindowRate): number | null 
   return earlier.rate === null || latest.rate === null ? null : (latest.rate - earlier.rate) * 100;
 }
 
-export function validationTrend(weeks: SeasonWeek[]): ValidationTrend {
-  const byNumber = regularWeeksByNumber(weeks);
-  if (byNumber.size === 0) return { status: "unavailable", needed: null };
-
-  const lastWeek = lastClosedWeek(weeks, Math.max(...byNumber.keys()));
-  const firstWeek = lastWeek - 2 * WINDOW_WEEKS + 1;
-  if (firstWeek < 1) return { status: "unavailable", needed: null };
-
-  // The exact eight labels are required: no gaps skipped, no other weeks substituted.
-  const expected = Array.from({ length: 2 * WINDOW_WEEKS }, (_, index) => byNumber.get(firstWeek + index));
-  const range = expected.filter((week): week is SeasonWeek => week !== undefined && isAccountedFor(week));
-  if (range.length < expected.length) return { status: "unavailable", needed: { firstWeek, lastWeek } };
-
-  const earlierWeeks = range.slice(0, WINDOW_WEEKS);
-  const latestWeeks = range.slice(WINDOW_WEEKS);
+/** Two adjacent, equal-length ranges ending at `endWeek`, each rate from its summed counts. */
+function compareRanges(byNumber: Map<number, SeasonWeek>, endWeek: number, length: number, provisional: boolean) {
+  const firstWeek = endWeek - 2 * length + 1;
+  const earlierWeeks = weeksInRange(byNumber, firstWeek, length);
+  const latestWeeks = weeksInRange(byNumber, firstWeek + length, length);
   const areas = FOOTBALL_AREAS.map((area) => {
     const earlier = windowRate(earlierWeeks, area);
     const latest = windowRate(latestWeeks, area);
     return { area, earlier, latest, changePoints: changeInPoints(earlier, latest) };
   });
   const drops = areas.flatMap((entry) => (entry.changePoints !== null && entry.changePoints < 0 ? [entry.changePoints] : []));
-  const largestDrop = drops.length > 0 ? Math.min(...drops) : null;
-
+  // A provisional range can rest on a single game, so it names no largest drop.
+  const largestDrop = drops.length > 0 && !provisional ? Math.min(...drops) : null;
   return {
-    status: "ready",
+    length,
+    provisional,
     earlier: windowOf(earlierWeeks, firstWeek),
-    latest: windowOf(latestWeeks, firstWeek + WINDOW_WEEKS),
+    latest: windowOf(latestWeeks, firstWeek + length),
     areas: areas.map((entry) => ({ ...entry, largestDrop: entry.changePoints === largestDrop && largestDrop !== null })),
   };
+}
+
+/**
+ * The comparison the report shows. Without a choice it is automatic: the
+ * latest four closed weeks against the four before; when those are not ready
+ * the newest earlier ranges that are, kept contiguous. A valid custom choice
+ * is used as given; an unusable one falls back to the automatic comparison.
+ */
+export function validationTrend(weeks: SeasonWeek[], choice?: CompareChoice | null): ValidationTrend {
+  const byNumber = regularWeeksByNumber(weeks);
+  if (byNumber.size === 0) return { status: "unavailable", needed: null, blocker: null, waitingWeek: null };
+
+  const newest = Math.max(...byNumber.keys());
+  const closed = lastClosedWeek(weeks, newest);
+  const waitingWeek = closed < newest ? newest : null;
+  const span = 2 * DEFAULT_LENGTH;
+  const blocker = closed >= span ? rangeBlocker(byNumber, closed - span + 1, closed) : null;
+  const context: TrendContext = { blocker, waitingWeek };
+
+  if (choice && rangeBlocker(byNumber, choice.endWeek - 2 * choice.length + 1, choice.endWeek) === null) {
+    return { status: "ready", mode: "custom", ...compareRanges(byNumber, choice.endWeek, choice.length, choice.endWeek > closed), ...context };
+  }
+
+  // The eight labels must be contiguous: no gaps skipped, no other weeks substituted.
+  for (let endWeek = closed; endWeek >= span; endWeek -= 1) {
+    if (rangeBlocker(byNumber, endWeek - span + 1, endWeek) !== null) continue;
+    const behind = closed - endWeek;
+    const mode: ComparisonMode = behind === 0 ? "latest" : behind === 1 ? "held" : "historical";
+    return { status: "ready", mode, ...compareRanges(byNumber, endWeek, DEFAULT_LENGTH, false), ...context };
+  }
+  return { status: "unavailable", needed: closed >= span ? { firstWeek: closed - span + 1, lastWeek: closed } : null, ...context };
+}
+
+export interface CompareOption {
+  endWeek: number;
+  available: boolean;
+  /** Why the week cannot end the later range; null when it can. */
+  reason: string | null;
+  /** True for the newest week while no later week has closed it. */
+  provisional: boolean;
+  /** What the week itself holds in the report: graded finals and claims we could grade. */
+  gradedFinals: number;
+  claims: number;
+}
+
+/** Every regular-season week as a possible end of the later range, for ranges of the given length. */
+export function comparisonOptions(weeks: SeasonWeek[], length: number): CompareOption[] {
+  const byNumber = regularWeeksByNumber(weeks);
+  if (byNumber.size === 0) return [];
+  const closed = lastClosedWeek(weeks, Math.max(...byNumber.keys()));
+  return [...byNumber.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([endWeek, week]) => {
+      const reason = rangeBlocker(byNumber, endWeek - 2 * length + 1, endWeek);
+      return {
+        endWeek,
+        available: reason === null,
+        reason,
+        provisional: endWeek > closed,
+        gradedFinals: week.summary.graded,
+        claims: week.summary.claims.eligible,
+      };
+    });
+}
+
+// ---------- Weekly timeline ----------
+
+/** A week's place on an area's timeline: a rate, or one of three distinct gaps. */
+export type WeekSlotState = "rate" | "pending" | "no-claims" | "no-report";
+
+export const SLOT_STATE_LABEL: Record<Exclude<WeekSlotState, "rate">, string> = {
+  "no-report": "No report data",
+  pending: "Pending",
+  "no-claims": "No claims could be graded",
+};
+
+export interface WeekSlot {
+  key: string;
+  label: string;
+  /** Axis label: the week number, or initials for a postseason week. */
+  short: string;
+  /** Null when the response has no row for this week; it still keeps its place. */
+  week: SeasonWeek | null;
+  state: WeekSlotState;
+  counts: AreaCounts | null;
+  range: "earlier" | "latest" | null;
+  graded: number;
+  savedPregameGraded: number;
+  reconstructedGraded: number;
+}
+
+function slotState(week: SeasonWeek, counts: AreaCounts | null): WeekSlotState {
+  if (week.summary.pending_final > 0 || week.summary.pending_grading > 0) return "pending";
+  return counts && counts.eligible > 0 ? "rate" : "no-claims";
+}
+
+function rangeOf(number: number, trend: ValidationTrend): WeekSlot["range"] {
+  if (trend.status !== "ready") return null;
+  const within = (window: TrendWindow) => number >= window.firstWeek && number <= window.lastWeek;
+  return within(trend.earlier) ? "earlier" : within(trend.latest) ? "latest" : null;
+}
+
+function slotFor(week: SeasonWeek, area: string, short: string, range: WeekSlot["range"]): WeekSlot {
+  const counts = findArea(week.summary.areas, area);
+  return {
+    key: weekKey(weekRef(week)),
+    label: week.week_label,
+    short,
+    week,
+    state: slotState(week, counts),
+    counts,
+    range,
+    graded: week.summary.graded,
+    savedPregameGraded: week.summary.by_evidence.saved_pregame.graded,
+    reconstructedGraded: week.summary.by_evidence.reconstructed.graded,
+  };
+}
+
+/**
+ * One area's season in order: every regular-season week from Week 1 to the
+ * newest (a week missing from the response keeps its place), then the other
+ * weeks in the report's own order.
+ */
+export function areaTimeline(weeks: SeasonWeek[], area: string, trend: ValidationTrend): WeekSlot[] {
+  const byNumber = regularWeeksByNumber(weeks);
+  const newest = byNumber.size > 0 ? Math.max(...byNumber.keys()) : 0;
+  const regular = Array.from({ length: newest }, (_, index): WeekSlot => {
+    const number = index + 1;
+    const week = byNumber.get(number);
+    const range = rangeOf(number, trend);
+    if (week) return slotFor(week, area, String(number), range);
+    const label = `Week ${number}`;
+    return {
+      key: weekKey({ phase: "regular", label }), label, short: String(number), week: null, state: "no-report",
+      counts: null, range, graded: 0, savedPregameGraded: 0, reconstructedGraded: 0,
+    };
+  });
+  const initials = (label: string) => label.split(/\s+/).map((word) => word.charAt(0).toUpperCase()).join("");
+  const others = weeks
+    .filter((week) => regularWeekNumber(weekRef(week)) === null)
+    .map((week) => slotFor(week, area, initials(week.week_label), null));
+  return [...regular, ...others];
 }
 
 // ---------- Display ----------
@@ -199,18 +405,16 @@ export function formatChange(points: number | null): { text: string; direction: 
   return points < 0 ? { text: `−${rounded} pp`, direction: "down" } : { text: `+${rounded} pp`, direction: "up" };
 }
 
-/** How much of a window's graded sample was saved before kickoff. */
+/** A window's graded games by evidence source, e.g. "Weeks 10–13: 1 saved pregame · 55 reconstructed graded games". */
 export function coverageNote(window: TrendWindow): string {
-  const label = weekRangeLabel(window);
-  if (window.savedPregameGraded === 0) return `${label} are based on reconstructed grades.`;
-  return `${label} include ${window.savedPregameGraded.toLocaleString()} saved-pregame of ${window.graded.toLocaleString()} graded games.`;
+  return `${weekRangeLabel(window)}: ${window.savedPregameGraded.toLocaleString()} saved pregame · ${window.reconstructedGraded.toLocaleString()} reconstructed graded games`;
 }
 
 // ---------- Things to watch ----------
 
 /** One Overview slide: an area movement between the two compared ranges, or a week's saved-pregame coverage. */
 export type WatchItem =
-  | { kind: "decline" | "improvement"; areas: AreaTrend[]; earlier: TrendWindow; latest: TrendWindow }
+  | { kind: "decline" | "improvement"; areas: AreaTrend[]; earlier: TrendWindow; latest: TrendWindow; mode: ComparisonMode }
   | { kind: "saved-pregame"; week: SeasonWeek; savedPregameGraded: number; graded: number };
 
 /** The area or areas with the largest rise that still shows as a rise at the displayed precision; several only on an exact tie. */
@@ -243,11 +447,11 @@ export function thingsToWatch(weeks: SeasonWeek[]): WatchItem[] {
   const trend = validationTrend(weeks);
   const items: WatchItem[] = [];
   if (trend.status === "ready") {
-    const { earlier, latest } = trend;
+    const { earlier, latest, mode } = trend;
     const declines = trendsToWatch(trend).filter((entry) => formatChange(entry.changePoints).direction === "down");
-    if (declines.length > 0) items.push({ kind: "decline", areas: declines, earlier, latest });
+    if (declines.length > 0) items.push({ kind: "decline", areas: declines, earlier, latest, mode });
     const improvements = largestImprovements(trend);
-    if (improvements.length > 0) items.push({ kind: "improvement", areas: improvements, earlier, latest });
+    if (improvements.length > 0) items.push({ kind: "improvement", areas: improvements, earlier, latest, mode });
   }
   const week = latestSavedPregameWeek(weeks);
   if (week) {
