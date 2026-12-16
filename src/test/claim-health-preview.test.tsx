@@ -12,7 +12,16 @@ import {
   reportView,
   weekFromParams,
 } from "@/lib/claim-health-preview";
-import { formatChange, outcomeBreakdown, trendsToWatch, validationTrend, whatChangedSummary } from "@/lib/claim-health-trend";
+import {
+  formatChange,
+  largestImprovements,
+  latestSavedPregameWeek,
+  outcomeBreakdown,
+  thingsToWatch,
+  trendsToWatch,
+  validationTrend,
+  whatChangedSummary,
+} from "@/lib/claim-health-trend";
 import {
   CLAIM_HEALTH_DEV_ORIGIN,
   isSeasonResponse,
@@ -712,23 +721,148 @@ describe("claim validation trend", () => {
     expect(trendsToWatch({ status: "unavailable", needed: null })).toEqual([]);
   });
 
-  it("Overview links the trend to watch to that area on Claim Trends and hides it without a comparable drop", async () => {
-    override = () => ({ status: 200, body: { ...SEASON_BODY, weeks: TREND_WEEKS } });
-    const { unmount } = renderPreview("/admin/claim-health?report=2026");
-    const watch = await screen.findByTestId("trend-to-watch");
-    expect(watch).toHaveTextContent(DISRUPTION);
-    expect(watch).toHaveTextContent("Down 5.5 percentage points");
-    expect(watch).toHaveTextContent("Weeks 6–9 to Weeks 10–13 · 130 of 347 claims held up in Weeks 10–13");
-    expect(within(watch).getByRole("link")).toHaveAttribute(
-      "href",
-      "/admin/claim-health?report=2026&view=trends&area=disruption-and-turnovers",
-    );
-    unmount();
+  // ---------- Things to watch (Overview carousel) ----------
 
-    override = null;
+  const OFFENSE = AREAS[1];
+  const DEFENSE = AREAS[2];
+  const trendsHref = (slug: string) => `/admin/claim-health?report=2026&view=trends&area=${slug}`;
+  const withWeeks = (weeks: SeasonWeek[]) => {
+    override = () => ({ status: 200, body: { ...SEASON_BODY, weeks } });
+  };
+  /** Offensive Output rises (281/455 to 300/457) while the other three areas fall. */
+  const MIXED_LATEST: WindowTotals = { ...LATEST, [OFFENSE]: [300, 457] };
+
+  it("orders the slides: largest decline, largest improvement, then the latest saved-pregame week", () => {
+    const items = thingsToWatch([...trendWeeks(6, EARLIER), ...trendWeeks(10, MIXED_LATEST, 3), PARTIAL_WEEK_14]);
+    expect(items.map((item) => item.kind)).toEqual(["decline", "improvement", "saved-pregame"]);
+    const [decline, improvement, saved] = items;
+    if (decline.kind !== "decline" || improvement.kind !== "improvement" || saved.kind !== "saved-pregame") throw new Error("unexpected order");
+    expect(decline.areas.map((entry) => entry.area)).toEqual([DISRUPTION]);
+    expect(improvement.areas.map((entry) => entry.area)).toEqual([OFFENSE]);
+    expect(improvement.areas[0].changePoints).toBe((300 / 457 - 281 / 455) * 100);
+    // Week 14 has a saved-pregame grade but a pending final, so Week 13 is the latest that qualifies.
+    expect(saved).toMatchObject({ savedPregameGraded: 3, graded: 14 });
+    expect(saved.week.week_label).toBe("Week 13");
+  });
+
+  it("omits a flat change, a missing comparison and a week with pending results", () => {
+    const flat = thingsToWatch([...trendWeeks(6, EARLIER), ...trendWeeks(10, { ...EARLIER, [OFFENSE]: [2810001, 4550000] }), PARTIAL_WEEK_14]);
+    expect(flat).toEqual([]);
+    const missing = readyTrend([...trendWeeks(6, { [OFFENSE]: [0, 0] }), ...trendWeeks(10, { [OFFENSE]: [10, 20] }), PARTIAL_WEEK_14]);
+    expect(largestImprovements(missing)).toEqual([]);
+    expect(largestImprovements({ status: "unavailable", needed: null })).toEqual([]);
+    const pendingGrading: SeasonWeek = { ...PARTIAL_WEEK_14, summary: { ...WEEK_14, finals: 2, pending_final: 0, pending_grading: 1 } };
+    expect(latestSavedPregameWeek([PARTIAL_WEEK_14, pendingGrading])).toBeNull();
+  });
+
+  it("picks the latest qualifying saved-pregame week, postseason included, whatever the response order", () => {
+    const [w10, w11, w12, w13] = trendWeeks(10, LATEST, 1).map((week) => ({
+      ...week,
+      summary: { ...week.summary, by_evidence: { ...week.summary.by_evidence, saved_pregame: { ...EMPTY, graded: 2 } } },
+    }));
+    expect(latestSavedPregameWeek([w13, w10, w12, w11])?.week_label).toBe("Week 13");
+    const wildCard: SeasonWeek = { ...w10, season_phase: "postseason", week_label: "Wild Card" };
+    expect(latestSavedPregameWeek([wildCard, w13])?.week_label).toBe("Wild Card");
+    expect(latestSavedPregameWeek(trendWeeks(6, EARLIER))).toBeNull();
+  });
+
+  it("Overview shows the decline first, moves between slides and links each one", async () => {
+    const user = userEvent.setup();
+    withWeeks([...trendWeeks(6, EARLIER), ...trendWeeks(10, MIXED_LATEST, 3), PARTIAL_WEEK_14]);
+    renderPreview("/admin/claim-health?report=2026");
+    const watch = await screen.findByTestId("things-to-watch");
+    expect(within(watch).getByRole("heading", { name: "Things to watch" })).toBeInTheDocument();
+    expect(screen.queryByText("Trend to watch")).not.toBeInTheDocument();
+    const position = within(watch).getByTestId("watch-position");
+    expect(position).toHaveTextContent("Showing 1 of 3");
+
+    // Only the current slide is exposed; the others are hidden from assistive tech and the tab order.
+    const decline = within(watch).getByTestId("watch-slide-decline");
+    expect(decline).not.toHaveAttribute("aria-hidden");
+    expect(decline).toHaveTextContent("Largest decline");
+    expect(decline).toHaveTextContent("Down 5.5 percentage points");
+    expect(decline).toHaveTextContent("Weeks 6–9 to Weeks 10–13 · 130 of 347 claims held up in Weeks 10–13");
+    expect(within(watch).getByTestId("watch-slide-improvement")).toHaveAttribute("aria-hidden", "true");
+    expect(within(watch).getByTestId("watch-slide-improvement")).toHaveClass("invisible");
+    expect(within(watch).getByRole("link")).toHaveAttribute("href", trendsHref("disruption-and-turnovers"));
+    expect(watch.querySelector("a a, a button, button a, button button")).toBeNull();
+
+    await user.click(within(watch).getByRole("button", { name: "Next thing to watch" }));
+    expect(position).toHaveTextContent("Showing 2 of 3");
+    const improvement = within(watch).getByTestId("watch-slide-improvement");
+    expect(improvement).not.toHaveClass("invisible");
+    expect(decline).toHaveClass("invisible");
+    expect(improvement).toHaveTextContent("Largest improvement");
+    expect(improvement).toHaveTextContent("Up 3.9 percentage points");
+    expect(improvement).toHaveTextContent("300 of 457 claims held up in Weeks 10–13");
+    expect(within(watch).getByRole("link")).toHaveAttribute("href", trendsHref("offensive-output"));
+
+    // Keyboard: the focused control answers Enter.
+    within(watch).getByRole("button", { name: "Next thing to watch" }).focus();
+    await user.keyboard("{Enter}");
+    expect(position).toHaveTextContent("Showing 3 of 3");
+    const saved = within(watch).getByTestId("watch-slide-saved-pregame");
+    expect(saved).toHaveTextContent("Week 13");
+    expect(saved).toHaveTextContent("3 of 14 graded finals");
+    expect(saved).toHaveTextContent("saved pregame snapshots");
+    expect(within(watch).getByRole("link")).toHaveAttribute("href", "/admin/claim-health?report=2026&week=13");
+
+    await user.click(within(watch).getByRole("button", { name: "Previous thing to watch" }));
+    expect(position).toHaveTextContent("Showing 2 of 3");
+    expect(screen.getByTestId("evidence-coverage")).toBeInTheDocument();
+  });
+
+  it("Overview reranks the slides from the response instead of fixed areas", async () => {
+    // Scoring Efficiency now falls furthest and Defensive Control rises furthest.
+    withWeeks([
+      ...trendWeeks(6, EARLIER),
+      ...trendWeeks(10, { ...LATEST, [AREAS[0]]: [300, 686, 106], [DEFENSE]: [200, 254] }),
+      PARTIAL_WEEK_14,
+    ]);
+    const user = userEvent.setup();
+    renderPreview("/admin/claim-health?report=2026");
+    const watch = await screen.findByTestId("things-to-watch");
+    expect(within(watch).getByTestId("watch-position")).toHaveTextContent("Showing 1 of 2");
+    expect(within(watch).getByRole("link")).toHaveAttribute("href", trendsHref("scoring-efficiency"));
+    expect(within(watch).getByTestId("watch-slide-decline")).toHaveTextContent("Down 12.5 percentage points");
+    expect(within(watch).getByTestId("watch-slide-decline")).not.toHaveTextContent(DISRUPTION);
+    await user.click(within(watch).getByRole("button", { name: "Next thing to watch" }));
+    expect(within(watch).getByRole("link")).toHaveAttribute("href", trendsHref("defensive-control"));
+    expect(within(watch).queryByTestId("watch-slide-saved-pregame")).not.toBeInTheDocument();
+  });
+
+  it("Overview lists every area on an exact tie in one slide, each with its own link", async () => {
+    withWeeks([
+      ...trendWeeks(6, { ...EARLIER, [DEFENSE]: EARLIER[DISRUPTION] }),
+      ...trendWeeks(10, { ...LATEST, [DEFENSE]: LATEST[DISRUPTION] }),
+      PARTIAL_WEEK_14,
+    ]);
+    renderPreview("/admin/claim-health?report=2026");
+    const slide = await screen.findByTestId("watch-slide-decline");
+    expect(slide).toHaveTextContent("Tied for the largest drop in claims that held up.");
+    expect(within(slide).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
+      trendsHref("defensive-control"),
+      trendsHref("disruption-and-turnovers"),
+    ]);
+  });
+
+  it("Overview shows one slide as a single card without navigation", async () => {
+    // Every area rises; the largest rise is the only slide (no saved-pregame week qualifies).
+    withWeeks([...trendWeeks(6, LATEST), ...trendWeeks(10, EARLIER), PARTIAL_WEEK_14]);
+    renderPreview("/admin/claim-health?report=2026");
+    const watch = await screen.findByTestId("things-to-watch");
+    expect(within(watch).getByTestId("watch-slide-improvement")).toHaveTextContent("Up 5.5 percentage points");
+    expect(within(watch).getByRole("link")).toHaveAttribute("href", trendsHref("disruption-and-turnovers"));
+    expect(within(watch).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(watch).queryByTestId("watch-position")).not.toBeInTheDocument();
+    expect(watch).not.toHaveAttribute("aria-roledescription");
+  });
+
+  it("Overview hides the section when no slide qualifies and keeps Evidence coverage", async () => {
     renderPreview("/admin/claim-health?report=2026");
     await screen.findByTestId("evidence-coverage");
-    expect(screen.queryByTestId("trend-to-watch")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("things-to-watch")).not.toBeInTheDocument();
+    expect(screen.queryByText("Things to watch")).not.toBeInTheDocument();
   });
 
   it.each(["earlier", "latest"] as const)("makes every outcome unavailable when the %s eligible denominator is zero", (window) => {

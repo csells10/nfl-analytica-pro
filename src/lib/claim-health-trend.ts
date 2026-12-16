@@ -205,3 +205,58 @@ export function coverageNote(window: TrendWindow): string {
   if (window.savedPregameGraded === 0) return `${label} are based on reconstructed grades.`;
   return `${label} include ${window.savedPregameGraded.toLocaleString()} saved-pregame of ${window.graded.toLocaleString()} graded games.`;
 }
+
+// ---------- Things to watch ----------
+
+/** One Overview slide: an area movement between the two compared ranges, or a week's saved-pregame coverage. */
+export type WatchItem =
+  | { kind: "decline" | "improvement"; areas: AreaTrend[]; earlier: TrendWindow; latest: TrendWindow }
+  | { kind: "saved-pregame"; week: SeasonWeek; savedPregameGraded: number; graded: number };
+
+/** The area or areas with the largest rise that still shows as a rise at the displayed precision; several only on an exact tie. */
+export function largestImprovements(trend: ValidationTrend): AreaTrend[] {
+  if (trend.status !== "ready") return [];
+  const rises = trend.areas.filter((entry) => formatChange(entry.changePoints).direction === "up");
+  const largest = Math.max(...rises.map((entry) => entry.changePoints ?? 0));
+  return rises.filter((entry) => entry.changePoints === largest);
+}
+
+/**
+ * The newest week with every final accounted for and at least one graded game
+ * saved before kickoff. Postseason weeks follow the regular season; regular
+ * weeks follow their number; otherwise the report's own order decides.
+ */
+export function latestSavedPregameWeek(weeks: SeasonWeek[]): SeasonWeek | null {
+  const order = (week: SeasonWeek, index: number): [number, number, number] => {
+    const ref = weekRef(week);
+    return [ref.phase === "postseason" ? 1 : 0, Number(regularWeekNumber(ref) ?? 0), index];
+  };
+  const qualifying = weeks
+    .map((week, index) => ({ week, order: order(week, index) }))
+    .filter(({ week }) => isAccountedFor(week) && week.summary.by_evidence.saved_pregame.graded > 0)
+    .sort((a, b) => a.order[0] - b.order[0] || a.order[1] - b.order[1] || a.order[2] - b.order[2]);
+  return qualifying.at(-1)?.week ?? null;
+}
+
+/** Up to three Overview slides, in a fixed order, each only when the report supports it. */
+export function thingsToWatch(weeks: SeasonWeek[]): WatchItem[] {
+  const trend = validationTrend(weeks);
+  const items: WatchItem[] = [];
+  if (trend.status === "ready") {
+    const { earlier, latest } = trend;
+    const declines = trendsToWatch(trend).filter((entry) => formatChange(entry.changePoints).direction === "down");
+    if (declines.length > 0) items.push({ kind: "decline", areas: declines, earlier, latest });
+    const improvements = largestImprovements(trend);
+    if (improvements.length > 0) items.push({ kind: "improvement", areas: improvements, earlier, latest });
+  }
+  const week = latestSavedPregameWeek(weeks);
+  if (week) {
+    items.push({
+      kind: "saved-pregame",
+      week,
+      savedPregameGraded: week.summary.by_evidence.saved_pregame.graded,
+      graded: week.summary.graded,
+    });
+  }
+  return items;
+}

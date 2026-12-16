@@ -1,4 +1,4 @@
-import { type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode, type TouchEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   Ban,
@@ -12,6 +12,7 @@ import {
   History,
   Minus,
   TrendingDown,
+  TrendingUp,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -68,12 +69,13 @@ import {
   coverageNote,
   formatChange,
   outcomeBreakdown,
-  trendsToWatch,
+  thingsToWatch,
   validationTrend,
   whatChangedSummary,
   weekRangeLabel,
   type AreaTrend,
   type ChangeDirection,
+  type WatchItem,
 } from "@/lib/claim-health-trend";
 
 const LINK_FOCUS =
@@ -542,7 +544,7 @@ function OverviewView({ data }: { data: SeasonResponse }) {
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_17rem] lg:items-start">
         <WeekList weeks={data.weeks} />
         <div className="space-y-5">
-          <TrendToWatch weeks={data.weeks} />
+          <ThingsToWatch weeks={data.weeks} />
           <EvidenceCoverage summary={data.summary} />
         </div>
       </div>
@@ -647,42 +649,156 @@ function EvidenceCoverage({ summary }: { summary: Summary }) {
   );
 }
 
-/** The largest drop in claim validation between the two compared ranges; hidden when nothing fell. */
-function TrendToWatch({ weeks }: { weeks: SeasonWeek[] }) {
-  const trend = validationTrend(weeks);
-  const watched = trendsToWatch(trend);
-  if (trend.status !== "ready" || watched.length === 0) return null;
-  const latestLabel = weekRangeLabel(trend.latest);
+const WATCH_KIND = {
+  decline: { label: "Largest decline", icon: TrendingDown, cue: "border-l-accent-warm", tone: "text-accent-warm", verb: "Down", tie: "drop" },
+  improvement: { label: "Largest improvement", icon: TrendingUp, cue: "border-l-primary", tone: "text-primary", verb: "Up", tie: "rise" },
+  "saved-pregame": { label: "Saved pregame coverage", icon: BookmarkCheck, cue: "border-l-primary", tone: "text-primary", verb: "", tie: "" },
+} as const;
+
+const WATCH_LINK = cn("group flex items-center gap-2 px-4 py-2.5 hover:bg-muted/50", LINK_FOCUS);
+const SWIPE_DISTANCE = 40;
+
+function watchItemKey(item: WatchItem): string {
+  return item.kind === "saved-pregame"
+    ? `week-${weekKey(weekRef(item.week))}`
+    : `${item.kind}-${item.areas.map((entry) => areaSlug(entry.area)).join("+")}`;
+}
+
+/** One slide: a kicker naming what it shows, then one link per area or week. */
+function WatchCard({ item }: { item: WatchItem }) {
+  const kind = WATCH_KIND[item.kind];
+  const Icon = kind.icon;
   return (
-    <aside aria-labelledby="watch-heading" className={cn(SECTION_RULE, "space-y-2")} data-testid="trend-to-watch">
-      <h3 id="watch-heading" className="text-base font-semibold text-foreground">
-        Trend to watch
-      </h3>
-      {watched.length > 1 && <p className="text-xs text-muted-foreground">Tied for the largest drop in claims that held up.</p>}
-      <ul className="divide-y divide-border rounded-lg border border-l-2 border-border border-l-accent-warm bg-card">
-        {watched.map((entry) => (
-          <li key={entry.area}>
-            <Link
-              to={previewHref({ area: entry.area })}
-              data-testid={`watch-link-${areaSlug(entry.area)}`}
-              className={cn("group flex items-center gap-2 px-4 py-3 hover:bg-muted/50", LINK_FOCUS)}
+    <div className={cn("h-full overflow-hidden rounded-lg border border-l-2 border-border bg-card", kind.cue)}>
+      <p className={cn(KICKER, "flex items-center gap-1.5 px-4 pt-3")}>
+        <Icon className={cn("h-3.5 w-3.5 shrink-0", kind.tone)} aria-hidden />
+        {kind.label}
+      </p>
+      {item.kind === "saved-pregame" ? (
+        <Link
+          to={previewHref({ week: weekRef(item.week) })}
+          data-testid={`watch-link-week-${weekKey(weekRef(item.week))}`}
+          className={WATCH_LINK}
+        >
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-semibold text-foreground group-hover:underline">{item.week.week_label}</span>
+            <span className="mt-0.5 block text-sm tabular-nums text-foreground">
+              {item.savedPregameGraded.toLocaleString()} of {item.graded.toLocaleString()} graded{" "}
+              {item.graded === 1 ? "final" : "finals"} from saved pregame snapshots
+            </span>
+            <span className="mt-0.5 block text-xs text-muted-foreground">
+              Latest week with every final accounted for.
+            </span>
+          </span>
+          <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+        </Link>
+      ) : (
+        <>
+          {item.areas.length > 1 && (
+            <p className="px-4 pt-1 text-xs text-muted-foreground">Tied for the largest {kind.tie} in claims that held up.</p>
+          )}
+          <ul className="divide-y divide-border">
+            {item.areas.map((entry) => (
+              <li key={entry.area}>
+                <Link
+                  to={previewHref({ area: entry.area })}
+                  data-testid={`watch-link-${item.kind}-${areaSlug(entry.area)}`}
+                  className={WATCH_LINK}
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-semibold text-foreground group-hover:underline">{entry.area}</span>
+                    <span className="mt-0.5 block text-sm text-foreground">
+                      {kind.verb} {Math.abs(entry.changePoints ?? 0).toFixed(1)} percentage points
+                    </span>
+                    <span className="mt-0.5 block text-xs tabular-nums text-muted-foreground">
+                      {weekRangeLabel(item.earlier)} to {weekRangeLabel(item.latest)} · {entry.latest.validated.toLocaleString()} of{" "}
+                      {entry.latest.eligible.toLocaleString()} claims held up in {weekRangeLabel(item.latest)}
+                    </span>
+                  </span>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Up to three data-driven slides, one shown at a time; hidden when the report supports none. */
+function ThingsToWatch({ weeks }: { weeks: SeasonWeek[] }) {
+  const items = useMemo(() => thingsToWatch(weeks), [weeks]);
+  // Keyed by its slides, so a changed report starts again at the first one.
+  return items.length > 0 ? <WatchCarousel key={items.map(watchItemKey).join("|")} items={items} /> : null;
+}
+
+function WatchCarousel({ items }: { items: WatchItem[] }) {
+  const [current, setCurrent] = useState(0);
+  const touchStart = useRef<{ x: number; y: number } | null>(null);
+  const many = items.length > 1;
+  const move = (step: number) => setCurrent((index) => (index + step + items.length) % items.length);
+
+  const onTouchEnd = (event: TouchEvent<HTMLDivElement>) => {
+    const start = touchStart.current;
+    touchStart.current = null;
+    if (!start || !many) return;
+    const dx = event.changedTouches[0].clientX - start.x;
+    const dy = event.changedTouches[0].clientY - start.y;
+    if (Math.abs(dx) >= SWIPE_DISTANCE && Math.abs(dx) > Math.abs(dy)) move(dx < 0 ? 1 : -1);
+  };
+
+  return (
+    <aside
+      aria-labelledby="watch-heading"
+      aria-roledescription={many ? "carousel" : undefined}
+      className={cn(SECTION_RULE, "min-w-0 space-y-2")}
+      data-testid="things-to-watch"
+    >
+      <div className="flex min-h-8 items-center justify-between gap-2">
+        <h3 id="watch-heading" className="text-base font-semibold text-foreground">
+          Things to watch
+        </h3>
+        {many && (
+          <div className="flex items-center gap-0.5">
+            <Button type="button" variant="ghost" size="icon" className="h-8 w-8" aria-label="Previous thing to watch" onClick={() => move(-1)}>
+              <ChevronLeft className="h-4 w-4" aria-hidden />
+            </Button>
+            <span className="min-w-[2.75rem] text-center text-xs tabular-nums text-muted-foreground" aria-live="polite" data-testid="watch-position">
+              <span className="sr-only">Showing </span>
+              {current + 1} of {items.length}
+            </span>
+            <Button type="button" variant="ghost" size="icon" className="h-8 w-8" aria-label="Next thing to watch" onClick={() => move(1)}>
+              <ChevronRight className="h-4 w-4" aria-hidden />
+            </Button>
+          </div>
+        )}
+      </div>
+      {/* Slides share one grid cell, so the card keeps its height; hidden ones are invisible, which also keeps their links out of the tab order. */}
+      <div
+        className="grid touch-pan-y"
+        onTouchStart={(event) => {
+          touchStart.current = { x: event.touches[0].clientX, y: event.touches[0].clientY };
+        }}
+        onTouchEnd={onTouchEnd}
+      >
+        {items.map((item, index) => {
+          const hidden = index !== current;
+          return (
+            <div
+              key={watchItemKey(item)}
+              role={many ? "group" : undefined}
+              aria-roledescription={many ? "slide" : undefined}
+              aria-label={many ? `${index + 1} of ${items.length}: ${WATCH_KIND[item.kind].label}` : undefined}
+              aria-hidden={hidden || undefined}
+              data-testid={`watch-slide-${item.kind}`}
+              className={cn("col-start-1 row-start-1 min-w-0", hidden && "invisible")}
             >
-              <span className="min-w-0 flex-1">
-                <span className="block text-sm font-semibold text-foreground group-hover:underline">{entry.area}</span>
-                <span className="mt-0.5 flex items-center gap-1.5 text-sm text-foreground">
-                  <TrendingDown className="h-4 w-4 shrink-0 text-accent-warm" aria-hidden />
-                  Down {Math.abs(entry.changePoints ?? 0).toFixed(1)} percentage points
-                </span>
-                <span className="mt-0.5 block text-xs tabular-nums text-muted-foreground">
-                  {weekRangeLabel(trend.earlier)} to {latestLabel} · {entry.latest.validated.toLocaleString()} of{" "}
-                  {entry.latest.eligible.toLocaleString()} claims held up in {latestLabel}
-                </span>
-              </span>
-              <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
-            </Link>
-          </li>
-        ))}
-      </ul>
+              <WatchCard item={item} />
+            </div>
+          );
+        })}
+      </div>
     </aside>
   );
 }
