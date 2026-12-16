@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode, type TouchEvent } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type TouchEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   Ban,
@@ -1024,7 +1024,7 @@ function CompareWeeks({
         )}
       </div>
       <div className="flex flex-wrap items-start gap-x-4 gap-y-1">
-        <ChangeWeeks weeks={weeks} trend={ready} area={area} />
+        <ChangeWeeks weeks={weeks} trend={ready} area={area} requested={requested} />
         {requested && (
           <Link
             to={previewHref({ view: "trends", area })}
@@ -1043,10 +1043,31 @@ function CompareWeeks({
 }
 
 /** Pick the later range's last week and the weeks per range; the ranges are previewed before they are applied. */
-function ChangeWeeks({ weeks, trend, area }: { weeks: SeasonWeek[]; trend: ReadyTrend | null; area: string | null }) {
+function ChangeWeeks({
+  weeks,
+  trend,
+  area,
+  requested,
+}: {
+  weeks: SeasonWeek[];
+  trend: ReadyTrend | null;
+  area: string | null;
+  requested: CompareChoice | null;
+}) {
   const [length, setLength] = useState(trend?.length ?? DEFAULT_RANGE_LENGTH);
   const options = comparisonOptions(weeks, length);
   const [endWeek, setEndWeek] = useState(trend?.latest.lastWeek ?? options.at(-1)?.endWeek ?? 0);
+  const hadRequestedComparison = useRef(requested !== null);
+
+  // Reset keeps this component mounted; seed a fresh draft from the automatic ranges actually shown.
+  useEffect(() => {
+    if (hadRequestedComparison.current && requested === null) {
+      setLength(DEFAULT_RANGE_LENGTH);
+      setEndWeek(trend?.latest.lastWeek ?? 0);
+    }
+    hadRequestedComparison.current = requested !== null;
+  }, [requested, trend]);
+
   if (options.length === 0) return null;
   const option = options.find((candidate) => candidate.endWeek === endWeek) ?? options[options.length - 1];
   const laterFirst = option.endWeek - length + 1;

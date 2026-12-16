@@ -1246,6 +1246,37 @@ describe("claim validation trend", () => {
     expect(screen.getByTestId("area-detail")).toBeInTheDocument();
   });
 
+  it("resets the week picker to the resolved automatic ranges after applying Week 14", async () => {
+    const user = userEvent.setup();
+    seasonOnly([...EIGHT_WEEKS, ONE_GAME_14]);
+    renderPreview("/admin/claim-health?report=2026&view=trends&area=disruption-and-turnovers");
+    expect(await screen.findByTestId("trend-ranges")).toHaveTextContent("Weeks 6–9 → Weeks 10–13");
+
+    const change = screen.getByTestId("change-weeks");
+    const summary = within(change).getByText("Change weeks", { exact: true });
+    await user.click(summary);
+    await user.selectOptions(within(change).getByLabelText("Later range ends at"), "14");
+    await user.selectOptions(within(change).getByLabelText("Weeks per range"), "4");
+    expect(within(change).getByTestId("compare-preview")).toHaveTextContent("Weeks 7–10 → Weeks 11–14");
+    await user.click(within(change).getByTestId("compare-apply"));
+    expect(await screen.findByTestId("trend-ranges")).toHaveTextContent("Weeks 7–10 → Weeks 11–14");
+    expect(screen.getByTestId("location")).toHaveTextContent("end=14&len=4");
+
+    // Close and reopen the picker so the test checks its persisted draft, not just the applied ranges.
+    await user.click(summary);
+    await user.click(screen.getByTestId("compare-reset"));
+    expect(screen.getByTestId("trend-ranges")).toHaveTextContent("Weeks 6–9 → Weeks 10–13");
+    expect(screen.getByTestId("location")).toHaveTextContent("area=disruption-and-turnovers");
+    expect(screen.getByTestId("location")).not.toHaveTextContent("end=");
+    expect(screen.getByTestId("location")).not.toHaveTextContent("len=");
+
+    await user.click(summary);
+    expect(within(change).getByLabelText("Later range ends at")).toHaveValue("13");
+    expect(within(change).getByLabelText("Weeks per range")).toHaveValue("4");
+    expect(within(change).getByTestId("compare-preview")).toHaveTextContent("Weeks 6–9 → Weeks 10–13");
+    expect(screen.getByTestId("area-detail")).toBeInTheDocument();
+  });
+
   it("says so when a link's custom weeks are not in the report and shows the automatic comparison", async () => {
     seasonOnly(TREND_WEEKS);
     renderPreview("/admin/claim-health?report=2026&view=trends&end=30&len=4");
