@@ -11,5 +11,5 @@
 
 Not reliably. Each week reports games, finals, pending finals, pending grading, graded and unavailable. It does not report how many games the league scheduled that week, and games not yet captured are absent. So "15 of 15" means every game the report knows about is final, not that the week's schedule is finished. A Thursday game alone would read "1 of 1".
 
-- **Recommendation:** keep "the next week has appeared" as the default rule, and say so on the page next to the excluded week.
+- **Kept, as you asked:** week closure and grading readiness stay two separate checks. Closure still waits for a later week or the postseason to appear. Readiness then checks the eight contiguous weeks for no pending finals or grades, with every final graded or marked unavailable.
 - **Question for the backend, not built here:** a scheduled-game count or a "week complete" marker per week would answer "is every scheduled game in this week final?" and remove the lag.
