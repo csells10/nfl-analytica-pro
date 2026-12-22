@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
 const mocks = vi.hoisted(() => ({
   isAdmin: false,
@@ -19,9 +19,18 @@ vi.mock("@/components/ThemeProvider", () => ({
 }));
 vi.mock("@/lib/admin-api", () => ({
   useMe: () => ({ data: { is_admin: mocks.isAdmin } }),
+  useClaimHealth: () => ({ data: undefined, isLoading: false, isFetching: false, error: null }),
+  isClaimHealthGrain: (v: string | null) => v === "week" || v === "season_phase",
+}));
+vi.mock("@/lib/firebase", () => ({
+  getAuthToken: vi.fn(async () => "test-token"),
+}));
+vi.mock("@/components/admin/HistoricalPreview", () => ({
+  default: () => <div data-testid="report-2026">2026 report body</div>,
 }));
 
 import AppShell from "@/components/AppShell";
+import AdminClaimHealth from "@/pages/AdminClaimHealth";
 
 function renderShell(entry = "/") {
   return render(
@@ -135,7 +144,43 @@ describe("AppShell navigation and account menu", () => {
     await user.click(screen.getByRole("button", { name: "Open account menu for Christian" }));
     expect(await screen.findByRole("menuitem", { name: "Admin" })).toHaveAttribute(
       "href",
-      "/admin/claim-health",
+      "/admin/claim-health?report=2026",
     );
+  });
+
+  it("opens the 2026 report from the Admin menu and switches between 2023–2025 and 2026 tabs", async () => {
+    mocks.isAdmin = true;
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <Routes>
+          <Route path="/" element={<AppShell><p>Home</p></AppShell>} />
+          <Route path="/admin/claim-health" element={<><AdminClaimHealth /><CurrentLocation /></>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Open account menu for Christian" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Admin" }));
+
+    expect(await screen.findByTestId("report-2026")).toBeInTheDocument();
+    expect(screen.getByTestId("current-location")).toHaveTextContent("/admin/claim-health?report=2026");
+    const tab2026 = screen.getByRole("link", { name: "2026" });
+    const tabPilot = screen.getByRole("link", { name: "2023–2025" });
+    expect(tab2026).toHaveAttribute("aria-current", "page");
+    expect(tabPilot).toHaveAttribute("href", "/admin/claim-health");
+    expect(tabPilot).not.toHaveAttribute("aria-current");
+
+    await user.click(tabPilot);
+    expect(screen.getByTestId("current-location")).toHaveTextContent("/admin/claim-health");
+    expect(screen.queryByTestId("report-2026")).toBeNull();
+    expect(screen.getByText("No claim health data available.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "2023–2025" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "2026" })).not.toHaveAttribute("aria-current");
+
+    await user.click(screen.getByRole("link", { name: "2026" }));
+    expect(await screen.findByTestId("report-2026")).toBeInTheDocument();
+    expect(screen.getByTestId("current-location")).toHaveTextContent("/admin/claim-health?report=2026");
+    expect(screen.getByRole("link", { name: "2026" })).toHaveAttribute("aria-current", "page");
   });
 });

@@ -164,7 +164,7 @@ const AppShell = forwardRef<HTMLDivElement, { children: React.ReactNode; showGui
                 </DropdownMenuItem>
                 {me?.is_admin && (
                   <DropdownMenuItem asChild>
-                    <Link to="/admin/claim-health" className="gap-2">
+                    <Link to="/admin/claim-health?report=2026" className="gap-2">
                       <ShieldCheck className="h-4 w-4" aria-hidden="true" />
                       Admin
                     </Link>
