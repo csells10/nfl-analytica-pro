@@ -1,14 +1,21 @@
-# Rename Admin Claim Health report tabs
+# Use the production API for 2026 Claim Health
 
-Update the two report switcher tab labels on the Admin Claim Health page in the current draft:
+## Current behavior
 
-- `2025 Pilot` -> `2023–2025` (with an en dash)
-- `2026 Historical Preview` -> `2026`
+- The 2026 season, week, and game requests use the scoped `packet4-candidate` origin in `src/lib/claim-health-season-api.ts`; other app requests already use the main API.
+- The 2026 report banner shows “Candidate API preview · packet4-candidate · not a live track record.” Data details also says “development API candidate.”
+- The report tabs are **2023–2025** and **2026**. The Admin menu opens `/admin/claim-health?report=2026`, while `/admin/claim-health` remains the 2023–2025 destination.
 
-## Scope and boundaries
+## Changes
 
-- Change only the two tab labels in the report switcher.
-- Keep both underlying reports, their URLs (`/admin/claim-health` and `/admin/claim-health?report=2026`), and their default tab behavior unchanged.
-- Keep all API routing unchanged (including the 2026 report's `packet4-candidate` origin and the existing main API origin for everything else).
-- Keep the preview badge, evidence labels, headings, and all other copy unchanged.
-- Leave the draft unaccepted and unpublished.
+- Point only the scoped 2026 Claim Health client to `https://nfl-games-app-main-362530996210.us-central1.run.app`.
+- Remove the candidate-only banner badge and its now-unused import.
+- Change the stale Data details phrase to “Read from the production API, read-only.” Keep the explanation that reconstructed results are not a live track record.
+- Preserve both tabs, the Admin menu’s 2026 destination, all evidence labels, report calculations, URL state, authentication, and every other API route.
+
+## Verification and draft status
+
+- Update and run the focused Claim Health and Admin navigation tests.
+- Confirm the platform build and typecheck are clean.
+- Commit the scoped change in this draft; leave it unaccepted and unpublished.
+- For signed-in Week 15 verification, open the draft’s 2026 report and confirm the season/week request in browser Network tools goes to `nfl-games-app-main-362530996210.us-central1.run.app`. No candidate badge should appear, and Saved pregame, Reconstructed, and Pregame inputs unavailable labels should remain unchanged.
