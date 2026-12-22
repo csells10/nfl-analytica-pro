@@ -1,13 +1,13 @@
 // 2026 claim-health report — read-only client for the season endpoint.
-// This route alone talks to the tagged dev candidate; every other request in
+// This route alone talks to the tagged packet4 candidate; every other request in
 // the app keeps using API_BASE. The backend enforces the admin role.
 import { useQuery } from "@tanstack/react-query";
 import { getAuthToken } from "@/lib/firebase";
 import { ApiError } from "@/lib/nfl-api";
 
-/** Fixed dev-candidate origin for the season claim-health route only. */
-export const CLAIM_HEALTH_DEV_ORIGIN =
-  "https://claim-health-2026-3f4f---nfl-games-app-dev-ids7lwjjta-uc.a.run.app";
+/** Fixed candidate origin for the season claim-health route only. */
+export const CLAIM_HEALTH_ORIGIN =
+  "https://packet4-candidate---nfl-games-app-main-ids7lwjjta-uc.a.run.app";
 export const CLAIM_HEALTH_SEASON = 2026;
 
 const ROUTE = "/admin/gamelens/claim-health/season";
@@ -209,7 +209,7 @@ async function fetchScope<T>(scope: Record<string, string>, isValid: (value: unk
   const params = new URLSearchParams({ season: String(CLAIM_HEALTH_SEASON), ...scope });
   let res: Response;
   try {
-    res = await fetch(`${CLAIM_HEALTH_DEV_ORIGIN}${ROUTE}?${params.toString()}`, {
+    res = await fetch(`${CLAIM_HEALTH_ORIGIN}${ROUTE}?${params.toString()}`, {
       method: "GET",
       headers: { Authorization: `Bearer ${token}` },
     });

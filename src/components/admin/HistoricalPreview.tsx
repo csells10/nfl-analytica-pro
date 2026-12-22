@@ -186,7 +186,7 @@ function LoadError({
 }) {
   const kind = error instanceof ApiError ? error.kind : "unknown";
   let title = `Could not load ${subject}.`;
-  let detail = "The dev API did not respond successfully. Try again.";
+  let detail = "The candidate API did not respond successfully. Try again.";
   let canRetry = true;
   if (kind === "unauthenticated") {
     title = "Not signed in.";
@@ -194,17 +194,17 @@ function LoadError({
     canRetry = false;
   } else if (kind === "forbidden") {
     title = "Admin access required.";
-    detail = "The dev API did not accept this account as an admin for this report.";
+    detail = "The candidate API did not accept this account as an admin for this report.";
     canRetry = false;
   } else if (kind === "not-found" && notFound) {
     ({ title, detail } = notFound);
     canRetry = false;
   } else if (kind === "network") {
     title = "Network error.";
-    detail = "The dev API could not be reached. Check your connection and try again.";
+    detail = "The candidate API could not be reached. Check your connection and try again.";
   } else if (kind === "invalid-response") {
     title = "2026 report unavailable.";
-    detail = "The dev API returned a response this page does not support, so no figures are shown.";
+    detail = "The candidate API returned a response this page does not support, so no figures are shown.";
   }
   return (
     <Card role="alert" data-testid="load-error" data-error-kind={kind}>
@@ -233,7 +233,7 @@ function ReportBanner({ data }: { data: SeasonResponse }) {
           {through ? `Through ${through}` : "Through date not reported"}
         </span>
         <Badge variant="outline" className="border-dashed font-normal text-muted-foreground">
-          Dev API preview · not a live track record
+          Candidate API preview · packet4-candidate · not a live track record
         </Badge>
       </div>
     </section>
@@ -1821,7 +1821,7 @@ function DataDetails({ data }: { data: SeasonResponse }) {
       </ul>
       <ResultsBySource summary={summary} />
       <p className="text-xs text-muted-foreground">
-        Figures as reported by the dev API{through ? `, through ${through}` : ""}.
+        Figures as reported by the candidate API{through ? `, through ${through}` : ""}.
       </p>
     </Details>
   );

@@ -26,7 +26,7 @@ import {
   whatChangedSummary,
 } from "@/lib/claim-health-trend";
 import {
-  CLAIM_HEALTH_DEV_ORIGIN,
+  CLAIM_HEALTH_ORIGIN,
   isSeasonResponse,
   type AreaCounts,
   type BasicSummary,
@@ -48,7 +48,7 @@ vi.mock("@/lib/firebase", () => ({ getAuthToken: vi.fn(async () => mocks.token),
 
 import HistoricalPreview from "@/components/admin/HistoricalPreview";
 
-// ---------- Mocked dev API responses (recorded acceptance cases) ----------
+// ---------- Mocked candidate API responses (recorded acceptance cases) ----------
 
 const AREAS = ["Scoring Efficiency", "Offensive Output", "Defensive Control", "Disruption and Turnovers"];
 const DISRUPTION = "Disruption and Turnovers";
@@ -365,12 +365,13 @@ describe("2026 report requests", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("season page sends one read-only request to the dev candidate with the bearer token", async () => {
+  it("season page sends one read-only request to the packet4 candidate with the bearer token", async () => {
     renderPreview("/admin/claim-health?report=2026");
     await screen.findByTestId("pick-record");
     expect(scopes()).toEqual(["season"]);
     const [{ url, authorization, method }] = requests;
-    expect(url.origin).toBe(CLAIM_HEALTH_DEV_ORIGIN);
+    expect(url.origin).toBe(CLAIM_HEALTH_ORIGIN);
+    expect(url.origin).toBe("https://packet4-candidate---nfl-games-app-main-ids7lwjjta-uc.a.run.app");
     expect(url.pathname).toBe("/admin/gamelens/claim-health/season");
     expect(url.searchParams.get("season")).toBe("2026");
     expect(authorization).toBe("Bearer test-token");
@@ -495,7 +496,7 @@ describe("2026 report screens", () => {
       `${claims.validated.toLocaleString()} of ${claims.eligible.toLocaleString()} claims we could grade`,
     );
     expect(screen.getByTestId("through-date")).toHaveTextContent("Through Dec 10, 2026");
-    expect(screen.getByText(/Dev API preview/)).toBeInTheDocument();
+    expect(screen.getByText(/Candidate API preview · packet4-candidate/)).toBeInTheDocument();
   });
 
   it("Overview leads with the weeks, keeps evidence coverage beside them and leaves the areas to Claim Trends", async () => {
