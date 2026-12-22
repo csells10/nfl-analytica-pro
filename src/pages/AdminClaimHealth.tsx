@@ -210,8 +210,8 @@ function sectionMeta(data: ClaimHealthResponse | undefined, id: string): Section
 type ReportId = "pilot" | typeof PREVIEW_REPORT;
 
 const REPORTS: Array<{ id: ReportId; label: string }> = [
-  { id: "pilot", label: "2025 Pilot" },
-  { id: PREVIEW_REPORT, label: "2026 Historical Preview" },
+  { id: "pilot", label: "2023–2025" },
+  { id: PREVIEW_REPORT, label: "2026" },
 ];
 
 function reportHref(id: ReportId): string {
