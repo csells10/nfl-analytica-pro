@@ -17,7 +17,6 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -232,9 +231,6 @@ function ReportBanner({ data }: { data: SeasonResponse }) {
         <span className="text-sm text-muted-foreground" data-testid="through-date">
           {through ? `Through ${through}` : "Through date not reported"}
         </span>
-        <Badge variant="outline" className="border-dashed font-normal text-muted-foreground">
-          Candidate API preview · packet4-candidate · not a live track record
-        </Badge>
       </div>
     </section>
   );
@@ -1799,8 +1795,8 @@ function DataDetails({ data }: { data: SeasonResponse }) {
     <Details label="Data details" testId="data-details">
       <ul className="list-disc space-y-1 pl-4 text-xs text-muted-foreground">
         <li>
-          Read from the development API candidate, read-only. Reconstructed results were rebuilt after the games and
-          are not a live track record.
+          Read from the production API, read-only. Reconstructed results were rebuilt after the games and are not a
+          live track record.
         </li>
         <li>
           Claim validation is validated claims divided by the claims we could grade. Neutral/mixed claims count as
