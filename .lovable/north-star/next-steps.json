@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "run_id": "01a2c2e3-a497-7198-a5b1-e424989453ed",
+  "refreshed_at": "2026-12-29T17:42:07.407632778Z",
+  "nudged_at": "2026-12-29T17:35:37.984Z",
+  "title": "Next steps so fans see what decides each game",
+  "period": "December 22 to December 29, 2026",
+  "window": {
+    "from": "2026-12-22",
+    "to": "2026-12-29",
+    "visits": 42
+  },
+  "reports": [],
+  "steps": [
+    {
+      "id": "retry-game-that-fails-to-load",
+      "lane": "polish",
+      "title": "Let members retry a game that fails to load",
+      "status": "open",
+      "problem": "Members whose game fails to load have no way to try again",
+      "cause": "When a game's analysis fails, the page shows \"Couldn't load this game\" with no button, so members must leave the game or reload by hand.",
+      "kind": "change",
+      "source": "code",
+      "target": {
+        "metric": "Matchups whose live analysis loads for a signed-in member",
+        "window_days": 14
+      },
+      "cta": "Add a Try again button",
+      "change": "Add a Try again button to the \"Couldn't load this game\" card, so members reload that game in place.",
+      "message": "On the game page, the \"Couldn't load this game\" card has no way to try again. Add a Try again button that reloads that game's analysis in place, keeping the \"Back to games\" button. Step retry-game-that-fails-to-load in .lovable/north-star/next-steps.json.",
+      "context": "Found by reading the game page's code: the error card shows only a message, with no action. The page already retries once on its own before showing it. An expired sign-in already sends members to the sign-in page, so the button is for network and server failures. 27 of 42 visits from December 22 to 29 opened a game page; no errors were recorded in that time, so how often members meet this card is unknown."
+    },
+    {
+      "id": "run-security-scan",
+      "lane": "launch",
+      "title": "Run a security scan of the sign-in and game pages",
+      "status": "open",
+      "problem": "Nobody has checked yet that only invited members can open the app",
+      "cause": "The app signs members in and shows them private game analysis, and no deep security scan has run on it.",
+      "kind": "change",
+      "source": "security-scan",
+      "cta": "Run a security scan",
+      "change": "Run a deep security scan of the app, so members' access and analysis stay closed to others.",
+      "message": "Run a deep security scan of my app: it signs invited members in and shows them private game analysis, and no scan has run yet. Step run-security-scan in .lovable/north-star/next-steps.json.",
+      "context": "Project facts: last deep security scan: never. The app is a private, sign-in-only tool for invited members, with Google sign-in and an allowed list of accounts."
+    },
+    {
+      "id": "count-game-analyses-loaded",
+      "lane": "measurement",
+      "title": "See how many games' analyses load for members each week",
+      "status": "open",
+      "problem": "You can't yet see how many games' analyses load for members each week",
+      "cause": "Game page visits are counted, but nothing marks when a game's analysis has finished loading, or for which member, so the goal's number can't be read.",
+      "kind": "instrumentation",
+      "source": "code",
+      "target": {
+        "metric": "Matchups whose live analysis loads for a signed-in member",
+        "window_days": 14
+      },
+      "cta": "See analyses loaded weekly",
+      "change": "Mark each game analysis that finishes loading for a member, so the weekly goal number can be read.",
+      "message": "I want to see each week how many games' analyses load for a signed-in member, counted once per member per game. Mark the moment a game's analysis finishes loading. Step count-game-analyses-loaded in .lovable/north-star/next-steps.json.",
+      "context": "North star metric: \"Matchups whose live analysis loads for a signed-in member, counted once per member per game, each week\". No custom events are recorded today; from December 22 to 29, 27 of 42 visits opened a game page, but a visit is not a member and opening the page is not the analysis loading. Count once per member per game without storing who the member is in the event. Use the user-app-events-instrumentation skill."
+    }
+  ]
+}
