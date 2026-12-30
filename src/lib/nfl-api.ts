@@ -191,6 +191,15 @@ export interface ApiQuarterScore {
   q1: number; q2: number; q3: number; q4: number; ot?: number; total: number;
 }
 
+export interface PreviousMeeting {
+  game_id: string;
+  game_date: string;
+  away_team: string;
+  home_team: string;
+  away_score: number;
+  home_score: number;
+}
+
 export interface GameDetails {
   header: {
     game_id: string;
@@ -205,6 +214,7 @@ export interface GameDetails {
     espn_link: string;
   };
   final_score: { away: ApiQuarterScore; home: ApiQuarterScore } | null;
+  previous_meeting?: PreviousMeeting | null;
   game_profile: Array<{
     category: string;
     level: string;

@@ -7,6 +7,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import {
   ArrowLeft,
   ExternalLink,
+  History,
   Flame,
   Wind,
   Scale,
@@ -26,7 +27,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useGameDetails, userMessageForError, type GameDetails, type NflGame } from "@/lib/nfl-api";
-import { getTeam, teamLogoUrl, type TeamMeta } from "@/lib/nfl-teams";
+import { getKnownTeam, getTeam, teamLogoUrl, type TeamMeta } from "@/lib/nfl-teams";
 import { MatchupAnalyzing } from "@/components/MatchupAnalyzing";
 import { MatchupSupportBadge } from "@/components/MatchupSupportBadge";
 import { CoreAreaAdvantage } from "@/components/CoreAreaAdvantage";
@@ -48,6 +49,7 @@ import {
   matchupLabActionLabel,
 } from "@/lib/matchup-lens-link";
 import {
+  formatGameDate,
   matchupDocumentTitle,
   parseGameIdContext,
   useDocumentTitle,
@@ -163,6 +165,116 @@ const TeamLogo = forwardRef<
     />
   );
 });
+
+type PreviousMeeting = NonNullable<GameDetails["previous_meeting"]>;
+
+function validPreviousMeeting(value: unknown): PreviousMeeting | null {
+  if (!value || typeof value !== "object") return null;
+  const meeting = value as Partial<PreviousMeeting>;
+  const validScore = (score: unknown) =>
+    typeof score === "number" && Number.isInteger(score) && score >= 0;
+
+  if (
+    typeof meeting.game_id !== "string" ||
+    !parseGameIdContext(meeting.game_id) ||
+    !isValidFromDate(meeting.game_date) ||
+    typeof meeting.away_team !== "string" ||
+    !meeting.away_team.trim() ||
+    typeof meeting.home_team !== "string" ||
+    !meeting.home_team.trim() ||
+    !validScore(meeting.away_score) ||
+    !validScore(meeting.home_score)
+  ) {
+    return null;
+  }
+
+  return meeting as PreviousMeeting;
+}
+
+function LastMeetingStrip({
+  meeting,
+  className = "",
+}: {
+  meeting: PreviousMeeting;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const awayTeam = getKnownTeam(meeting.away_team);
+  const homeTeam = getKnownTeam(meeting.home_team);
+  const date = formatGameDate(meeting.game_date) ?? meeting.game_date;
+  const viewGameLabel = `View game: ${awayTeam?.fullName ?? meeting.away_team} at ${homeTeam?.fullName ?? meeting.home_team}, ${date}`;
+
+  const scoreboardRow = (
+    side: "away" | "home",
+    abbreviation: string,
+    team: TeamMeta | null,
+    score: number,
+  ) => (
+    <div
+      data-testid={`last-meeting-${side}`}
+      className="flex items-center justify-between gap-3 rounded-md border border-border/40 bg-card/60 px-3 py-2"
+    >
+      <div className="flex min-w-0 items-center gap-2.5">
+        {team && <TeamLogo team={team} size={26} />}
+        <div className="min-w-0">
+          <p className="text-sm font-semibold text-foreground">{abbreviation}</p>
+          <p className="text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+            {side === "away" ? "Away" : "Home"}
+          </p>
+        </div>
+      </div>
+      <span className="shrink-0 font-mono text-2xl font-semibold tabular-nums text-foreground">
+        {score}
+      </span>
+    </div>
+  );
+
+  return (
+    <Collapsible
+      open={open}
+      onOpenChange={setOpen}
+      className={`rounded-lg border border-primary/20 border-l-2 border-l-primary/60 bg-primary/5 ${className}`}
+      data-testid="last-meeting"
+    >
+      <CollapsibleTrigger asChild>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls="last-meeting-details"
+          className="flex w-full items-center justify-between gap-3 rounded-md px-3 py-2.5 text-left transition-colors hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+        >
+          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <History className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+            <span className="text-xs text-muted-foreground">Last Meeting —</span>
+            <span className="whitespace-nowrap font-mono text-sm font-bold tabular-nums text-foreground">
+              {meeting.away_team} {meeting.away_score}–{meeting.home_score} {meeting.home_team}
+            </span>
+          </span>
+          <ChevronDown
+            className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none ${open ? "rotate-180" : ""}`}
+            aria-hidden="true"
+          />
+        </button>
+      </CollapsibleTrigger>
+      <CollapsibleContent id="last-meeting-details" className="px-3 pb-3">
+        <time dateTime={meeting.game_date} className="block pt-1 text-xs text-muted-foreground">
+          {date}
+        </time>
+        <div className="mt-3 space-y-1.5">
+          {scoreboardRow("away", meeting.away_team, awayTeam, meeting.away_score)}
+          {scoreboardRow("home", meeting.home_team, homeTeam, meeting.home_score)}
+        </div>
+        <Link
+          to={`/matchup/${meeting.game_id}?date=${meeting.game_date}`}
+          aria-label={viewGameLabel}
+          className="mt-3 inline-flex items-center rounded-md px-2 py-2 text-xs font-semibold text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+        >
+          View game
+        </Link>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
 
 function Badge({
   children,
@@ -1446,6 +1558,14 @@ function MatchupContent({
   const lensGameId = routeId ?? header.game_id;
   // Render final score whenever the API returns it — trust the backend.
   const hasFinalScore = !!final_score;
+  const previousMeeting = validPreviousMeeting(details.previous_meeting);
+  const lastMeetingStrip = previousMeeting ? (
+    <LastMeetingStrip
+      key={lensGameId}
+      meeting={previousMeeting}
+      className={hasFinalScore ? "mb-6" : "mt-4"}
+    />
+  ) : null;
   const coreAreaContextText = getCoreAreaContextText(matchup_lean?.core_area_context);
 
   // Section-guided per-section guidance is currently disabled in production.
@@ -1580,19 +1700,23 @@ function MatchupContent({
             </a>
           )}
         </div>
+        {!hasFinalScore && lastMeetingStrip}
         <p className="mt-4 text-xs uppercase tracking-[0.18em] text-muted-foreground/70">Understand the matchup</p>
       </div>
 
       {/* ── Final Score ── */}
       {hasFinalScore && final_score && (
-        <FinalScoreCard
-          away={awayTeam}
-          home={homeTeam}
-          awayLogo={header.away_team.logo}
-          homeLogo={header.home_team.logo}
-          score={final_score}
-          status={header.game_status}
-        />
+        <>
+          <FinalScoreCard
+            away={awayTeam}
+            home={homeTeam}
+            awayLogo={header.away_team.logo}
+            homeLogo={header.home_team.logo}
+            score={final_score}
+            status={header.game_status}
+          />
+          {lastMeetingStrip}
+        </>
       )}
 
       {/* ── Game Profile ── */}
