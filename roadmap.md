@@ -81,3 +81,5 @@
 - [x] Selected area: takeaway, weekly timeline with gaps (no report data / pending / no claims), Grade breakdown, week-by-week figures, season to date
 - [x] Overview cards carry "Historical comparison"
 - [x] Tests, type check, build, 375px and desktop check
+- [x] Last Meeting draft: use the isolated development API on this draft's preview host only (incl. /me), separate saved-data version, mocked routing tests
+- [ ] Last Meeting draft: authenticated live validation (20251207_NO@TB positive, 20251005_DEN@PHI null) — waits on Christian's review
