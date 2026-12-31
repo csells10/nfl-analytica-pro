@@ -1,66 +1,67 @@
-# Point this draft at the isolated Last Meeting development API
+# Last Meeting visual refinement
 
-## Goal
+## Goal and scope
 
-Game data shown in this draft's preview comes from the isolated Last Meeting development API. Every other address (gamelens.io, the published site, the main project preview) keeps using the production API, even if this draft is accepted later by mistake.
+Refine only the existing Last Meeting strip in this isolated draft. Keep the collapsed summary and its footprint; replace the expanded scoreboard with one compact date-and-navigation row. No implementation begins until this plan is approved.
 
-Development API: `https://last-meeting-cp2-candidate---nfl-games-app-dev-ids7lwjjta-uc.a.run.app`
+No acceptance, merge, publication, deployment, database changes, live authenticated testing, or Checkpoint 4 work. Preserve Firebase, API contracts and routing, saved-data versions, production configuration, historical lookup, and all other matchup content.
 
-## What I confirmed in the code
+## Confirmed current implementation
 
-- `src/lib/nfl-api.ts` holds one hardcoded production address, `API_BASE`. It is used for the schedule (`/games`), game details (`/game/<id>`), Matchup Lab evidence (`/game/<id>/lens-context`, in `src/lib/matchup-lens-live.ts`), and the two admin requests in `src/lib/admin-api.ts` (`/me` and the run-based claim-health report).
-- The 2026 season claim-health report has its own separate address in `src/lib/claim-health-season-api.ts`.
-- No request retries against a second address. There is no existing fallback path between APIs.
-- `src/App.tsx` saves successful schedule and game-details responses in the browser under the version label `v2-calibration`. Matchup Lab evidence and admin figures are never saved.
-- The draft has no environment settings file; the address is chosen in code only.
+- `src/pages/Matchup.tsx:194–276` contains the reusable `LastMeetingStrip`, using the existing Radix Collapsible primitive. It starts closed, has a separate button and internal navigation link, and currently expands to a date, two logo/away-home/score rows, and a link.
+- The collapsed summary already keeps the historical score together and allows surrounding text to wrap. It uses a teal history icon, neutral score text, and focus-visible rings.
+- `MatchupContent` validates the optional record before rendering, creates no wrapper when invalid or absent, and keys the strip by the current game ID to reset expansion on navigation (`1561–1567`). Its two placement branches are already under header actions when no current score is available, or immediately after Final Score when one is available (`1703–1719`). These branches will remain unchanged.
+- `src/test/last-meeting.test.tsx` covers collapsed content, expansion/link, team orientation/logos, zero/tie, placement, navigation reset, missing/null/invalid records, and structural wrapping. It mocks game data, authentication and permission checks, and asserts no fetch calls.
+- `src/index.css` provides light/dark background, muted, border, primary, foreground and ring tokens. No new palette is needed.
+- The brief reports five historical destination checks as validated. This planning pass has not independently rerun those live checks.
 
-## Changes
+## Visual decisions
 
-1. Choose the address once, by preview address
-   - In `src/lib/nfl-api.ts`, add a small function that returns the development API only when the page's host is exactly this draft's preview host (`id-preview-2--a37ecb52-9bbe-4bac-a777-e82669f80951.lovable.app`), and the production API otherwise. `API_BASE` takes its value from that function when the app starts.
-   - The match is an exact host comparison, not a pattern, so no other draft, the main preview, or the live site can match it.
+### Collapsed summary: preserve
 
-2. No fallback between the two APIs
-   - The address is fixed for the whole page session. A failed development request (offline, 401, 403, 404, 5xx, blocked by the browser) shows the existing error or unavailable screen with the existing manual retry, which calls the same development address again. Nothing ever retries against production.
+Keep the existing history icon, “Last Meeting —”, bold tabular `TB 23–3 NO` score and disclosure chevron. Preserve existing trigger padding, typography, full-width click area and default-closed behavior for every game status. Keep the score on one unbroken line, while the label may wrap on narrow screens.
 
-3. Do not reuse saved production responses in the draft
-   - In `src/App.tsx`, use a separate saved-data version label when the draft address is active. Game details saved earlier in this preview from production are discarded, so a stale production response without `previous_meeting` cannot appear in place of development data.
+### Surface: embedded rather than raised
 
-4. Leave everything else alone
-   - No change to Firebase sign-in, the `Authorization: Bearer` header, request paths, response types, query keys, the Option D strip, or any page.
-   - `src/lib/claim-health-season-api.ts` is not touched; the 2026 season report keeps its own address.
+Replace the primary-tinted raised-looking surface with a restrained neutral recessed treatment: a muted neutral surface in light mode and the background token in dark mode, a thin border, the existing small primary left accent, and a very shallow theme-appropriate inset shadow. Use only existing semantic color tokens; no gradients, glow, winner colors or new design tokens.
 
-5. Tests (mocked only, no network)
-   - New `src/test/api-base.test.ts`:
-     - draft preview host returns the development API;
-     - `gamelens.io`, `www.gamelens.io`, `nfl-analytica-pro.lovable.app`, the main preview host, `localhost`, another numbered draft host and a look-alike host all return production;
-     - with the draft host active, the schedule, game-details and Matchup Lab requests for `20251207_NO@TB` and `20251005_DEN@PHI` go only to the development origin with the game ID encoded, and a failed request plus retry never contacts the production origin.
-   - Run the existing Last Meeting, game-details and date-navigation suites, then the full suite and the build check.
+Keep teal limited to the history icon, left accent and View game link. Keep score text at normal foreground contrast and labels/date at readable muted contrast. Mouse hover may gently change the trigger surface, but only keyboard focus should show the prominent focus ring.
 
-6. Stop
-   - Report the changed files and test results, then stop. No sign-in, no live request to either API, no accept, no publish.
-
-## Decision to confirm
-
-In this draft, the sign-in permission check (`/me`) and the older run-based claim-health report also move to the development API, because they share `API_BASE`. This keeps one address for the whole signed-in session and avoids mixing production permissions with development data. If you prefer only the three matchup requests to move, say so and I will scope it that way instead.
-
-## Things I cannot confirm from here
-
-- Whether the development API accepts requests from this draft's preview address (browser cross-origin permission). If it does not, the draft shows the existing network-error screen; it does not fall back.
-- Whether the development API uses the same access list as production. A signed-in user missing from it sees the existing access-denied screen.
-- Whether Firebase sign-in is authorised for this preview address.
-- The positive (`20251207_NO@TB`) and null (`20251005_DEN@PHI`) results against real development data. Those are your authenticated live tests after review. Missing 2026 games in the development replay data will be treated as expected, not as a failure.
-
-## Technical details
+### Expanded disclosure: date and link only
 
 ```text
-window.location.hostname
-   == id-preview-2--a37ecb52-...lovable.app ?  -> development API (this draft only)
-   otherwise                                   -> production API
-resolved once at module load -> API_BASE -> /games, /game/<id>, /game/<id>/lens-context, /me, run-based claim health
-claim-health season route -> its own origin (unchanged)
+History  Last Meeting — TB 23–3 NO                    chevron
+───────────────────────────────────────────────────────────
+Calendar  Oct 26, 2025                         View game ›
 ```
 
-- Files: `src/lib/nfl-api.ts` (resolver, exported for tests, plus both origins as named constants), `src/App.tsx` (saved-data label), `src/test/api-base.test.ts` (new). `AGENTS.md` gets one rule recording that the API origin is chosen by exact preview host.
-- The existing `[nfl-api] GET <url>` console line already shows which origin each request uses, so the active API is visible in the browser console without any interface change.
-- Accepting this draft would carry the code into the main project, but the exact-host check keeps production on the production API there. Removing the check before any accept is still the cleaner end state.
+Remove only the expanded logos, enlarged scores, away/home labels and two scoreboard rows. The collapsed score stays visible when expanded; do not repeat it below.
+
+Add a subtle internal divider and a small decorative calendar icon beside the existing formatted date. Keep the semantic `time` element and its original machine-readable date. Use a small right chevron beside “View game”, not an external-link arrow.
+
+On desktop, use one flex row with date left and link right. Target roughly 48px of additional height, including the divider, with a minimum 44px navigation touch target. On mobile, allow natural wrapping and additional height rather than clipping or forcing the desktop height; keep the date group and link readable and avoid horizontal overflow.
+
+## Implementation order
+
+1. Adjust only `LastMeetingStrip` in `src/pages/Matchup.tsx`: surface classes, compact expanded layout, and required calendar/right-chevron imports. Remove its now-unused scoreboard-row helper. Keep registry lookup for the existing descriptive link name, original historical URL/date, validation, route key, state handling, and placement untouched.
+2. Prefer existing Tailwind utilities and semantic token-based shadow styling. Touch `src/index.css` only if a small local reusable inset-surface class is necessary; do not alter theme values or shared components.
+3. Update only visual expectations in `src/test/last-meeting.test.tsx`. Replace the expanded-logo/scoreboard test with coverage that orientation remains correct in the summary and meaningful link label, and that the expanded details contain only the historical date and navigation, with no duplicate scoreboard or logos. Keep every unaffected behavioral test.
+4. Verify the result using mocked fixtures with external network dependencies blocked. Do not sign in or request either live API. No public fixture route or production development toggle.
+5. Report changed files, actual checks and results, screenshots if available, and limitations. Stop with the draft unmerged and unpublished.
+
+## Verification
+
+- Positive fixture: current `20251207_NO@TB`, historical `20251026_TB@NO`, date `2025-10-26`, away TB 23, home NO 3. Confirm collapsed score, expansion/collapse, date, exact internal destination and descriptive accessible link name.
+- Missing/null/invalid records: no component and no added spacing. Retain zero/tie coverage.
+- Retain upcoming/completed placement and cascading-navigation reset tests; do not alter the original game identity or historical away/home ordering.
+- Exercise keyboard disclosure with Enter/Space, separate button/link tab stops, `aria-expanded`, visible keyboard focus, and mouse interaction without a persistent keyboard-style ring.
+- Mocked desktop and 320px/375px mobile review in light and dark themes, including collapsed/expanded states. Check desktop date/link alignment, additional expanded height, score wrapping, no clipped text or horizontal scrolling, and readable contrast.
+- Reduced-motion review: no new animation; retain immediate disclosure and the existing reduced-motion chevron behavior.
+- Run the focused Last Meeting and existing game-details/date-navigation regressions with at most two workers, then the full mocked suite. Compare any failures against a fresh pre-change baseline instead of treating previous reported failures as automatically current.
+- Check the platform type/build result after changes; run the prescribed typecheck only if needed and the production build requested for this checkpoint. Do not publish it.
+
+## Technical boundaries and limitations
+
+Expected app/test edits: `src/pages/Matchup.tsx` and `src/test/last-meeting.test.tsx`; `src/index.css` only if needed for a narrowly scoped inset shadow. No new component architecture, dependency, API call, route, storage mechanism or authorization rule.
+
+Mocked DOM tests prove content and interaction behavior, not real rendered geometry or animation. Browser visual checks must use blocked-network fixtures; if the existing sign-in gate prevents safe fixture rendering, report the visual checks as unverified rather than using a live authenticated session or weakening protection.
