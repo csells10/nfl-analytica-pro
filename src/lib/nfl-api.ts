@@ -3,10 +3,10 @@ import { format } from "date-fns";
 import { perfNow, perfTime } from "@/lib/perf";
 import { getAuthToken, firebaseAuth } from "@/lib/firebase";
 import { signOut as firebaseSignOut } from "firebase/auth";
-import { currentHostname, resolveApiOrigin } from "@/lib/api-origin";
+import { PRODUCTION_API_ORIGIN } from "@/lib/api-origin";
 
-/** Resolved once at load from the exact page host; never switched per request. */
-export const API_BASE = resolveApiOrigin(currentHostname());
+/** The one API origin for schedule, game details, Matchup Lab and /me requests. */
+export const API_BASE = PRODUCTION_API_ORIGIN;
 
 /**
  * Typed API error so the UI can render a safe, user-facing message based on

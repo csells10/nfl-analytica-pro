@@ -88,3 +88,13 @@
 - [x] Compact date/link disclosure and subtly recessed, clearly interactive surface; preserve all routing and placement
 - [x] Mocked regressions (89/89), full suite (342 passed; same 9 baseline continuity failures), type/build OK; blocked-network strip fixture at 1280/375/320px in light/dark themes
 - [ ] Owner review — no accept, merge, publish or deploy
+
+## Last Meeting production cleanup (isolated draft)
+- [x] Pre-change full-suite baseline (mocked network, two workers): 342 passed, 9 failed, all in `matchup-lens-continuity`
+- [x] `src/lib/api-origin.ts` keeps only the production origin and exported `v2-calibration` cache version
+- [x] `API_BASE` and the saved-data version use those constants directly
+- [x] Production-only origin and request tests, sign-in gate checks, saved-data restore tests (20 tests)
+- [x] AGENTS.md rule replaced
+- [x] Focused tests 151/151; post-change full suite 345 passed with the same 9 continuity failures; type check and build clean; no retired development value in app source or built files
+- [ ] Not done: visual review and real signed-in check (no production historical games opened by design)
+- [ ] Owner review — no accept, merge, publish or deploy

@@ -10,7 +10,7 @@ import { AuthProvider } from "@/contexts/AuthContext";
 import ProtectedRoute from "@/components/ProtectedRoute";
 import Login from "@/pages/Login";
 import { perfMark, perfNow, perfTime } from "@/lib/perf";
-import { currentHostname, resolveCacheVersion } from "@/lib/api-origin";
+import { PRODUCTION_CACHE_VERSION } from "@/lib/api-origin";
 
 // Heavy/route-level pages are lazy-loaded so the initial bundle is small and
 // the app shell can paint before page code is parsed.
@@ -60,7 +60,7 @@ const App = () => (
       persister,
       maxAge: 24 * 60 * 60 * 1000,
       // Bump if the response shape changes so old cache is discarded.
-      buster: resolveCacheVersion(currentHostname()),
+      buster: PRODUCTION_CACHE_VERSION,
       dehydrateOptions: {
         // Only persist successful queries — never store error states.
         // Operational queries opt out with meta.persist = false.
