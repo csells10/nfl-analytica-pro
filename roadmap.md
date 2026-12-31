@@ -83,3 +83,8 @@
 - [x] Tests, type check, build, 375px and desktop check
 - [x] Last Meeting draft: use the isolated development API on this draft's preview host only (incl. /me), separate saved-data version, mocked routing tests
 - [ ] Last Meeting draft: authenticated live validation (20251207_NO@TB positive, 20251005_DEN@PHI null) — waits on Christian's review
+
+## Last Meeting visual refinement (isolated draft)
+- [x] Compact date/link disclosure and subtly recessed, clearly interactive surface; preserve all routing and placement
+- [x] Mocked regressions (89/89), full suite (342 passed; same 9 baseline continuity failures), type/build OK; blocked-network strip fixture at 1280/375/320px in light/dark themes
+- [ ] Owner review — no accept, merge, publish or deploy

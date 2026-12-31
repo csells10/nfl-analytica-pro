@@ -8,6 +8,8 @@ import {
   ArrowLeft,
   ExternalLink,
   History,
+  CalendarDays,
+  ChevronRight,
   Flame,
   Wind,
   Scale,
@@ -204,36 +206,11 @@ function LastMeetingStrip({
   const date = formatGameDate(meeting.game_date) ?? meeting.game_date;
   const viewGameLabel = `View game: ${awayTeam?.fullName ?? meeting.away_team} at ${homeTeam?.fullName ?? meeting.home_team}, ${date}`;
 
-  const scoreboardRow = (
-    side: "away" | "home",
-    abbreviation: string,
-    team: TeamMeta | null,
-    score: number,
-  ) => (
-    <div
-      data-testid={`last-meeting-${side}`}
-      className="flex items-center justify-between gap-3 rounded-md border border-border/40 bg-card/60 px-3 py-2"
-    >
-      <div className="flex min-w-0 items-center gap-2.5">
-        {team && <TeamLogo team={team} size={26} />}
-        <div className="min-w-0">
-          <p className="text-sm font-semibold text-foreground">{abbreviation}</p>
-          <p className="text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
-            {side === "away" ? "Away" : "Home"}
-          </p>
-        </div>
-      </div>
-      <span className="shrink-0 font-mono text-2xl font-semibold tabular-nums text-foreground">
-        {score}
-      </span>
-    </div>
-  );
-
   return (
     <Collapsible
       open={open}
       onOpenChange={setOpen}
-      className={`rounded-lg border border-primary/20 border-l-2 border-l-primary/60 bg-primary/5 ${className}`}
+      className={`rounded-lg border border-border/80 border-l-2 border-l-primary/60 bg-muted/50 shadow-[inset_0_1px_2px_hsl(var(--foreground)/0.06)] dark:bg-background dark:shadow-[inset_0_1px_2px_hsl(var(--background)/0.7)] ${className}`}
       data-testid="last-meeting"
     >
       <CollapsibleTrigger asChild>
@@ -241,7 +218,7 @@ function LastMeetingStrip({
           type="button"
           aria-expanded={open}
           aria-controls="last-meeting-details"
-          className="flex w-full items-center justify-between gap-3 rounded-md px-3 py-2.5 text-left transition-colors hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+          className="flex w-full items-center justify-between gap-3 rounded-md px-3 py-2.5 text-left transition-colors motion-reduce:transition-none hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
         >
           <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <History className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
@@ -251,26 +228,26 @@ function LastMeetingStrip({
             </span>
           </span>
           <ChevronDown
-            className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none ${open ? "rotate-180" : ""}`}
+            className={`h-4 w-4 shrink-0 text-foreground/80 transition-transform motion-reduce:transition-none ${open ? "rotate-180" : ""}`}
             aria-hidden="true"
           />
         </button>
       </CollapsibleTrigger>
-      <CollapsibleContent id="last-meeting-details" className="px-3 pb-3">
-        <time dateTime={meeting.game_date} className="block pt-1 text-xs text-muted-foreground">
-          {date}
-        </time>
-        <div className="mt-3 space-y-1.5">
-          {scoreboardRow("away", meeting.away_team, awayTeam, meeting.away_score)}
-          {scoreboardRow("home", meeting.home_team, homeTeam, meeting.home_score)}
+      <CollapsibleContent id="last-meeting-details" className="mx-3 border-t border-border/60">
+        <div className="flex min-h-12 flex-wrap items-center justify-between gap-x-3 gap-y-1 py-0.5">
+          <span className="inline-flex items-center gap-2 py-2 text-xs text-muted-foreground">
+            <CalendarDays className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <time dateTime={meeting.game_date}>{date}</time>
+          </span>
+          <Link
+            to={`/matchup/${meeting.game_id}?date=${meeting.game_date}`}
+            aria-label={viewGameLabel}
+            className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-semibold text-[color-mix(in_srgb,hsl(var(--primary))_70%,hsl(var(--foreground)))] dark:text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+          >
+            View game
+            <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </Link>
         </div>
-        <Link
-          to={`/matchup/${meeting.game_id}?date=${meeting.game_date}`}
-          aria-label={viewGameLabel}
-          className="mt-3 inline-flex items-center rounded-md px-2 py-2 text-xs font-semibold text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-        >
-          View game
-        </Link>
       </CollapsibleContent>
     </Collapsible>
   );

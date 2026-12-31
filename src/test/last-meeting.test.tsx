@@ -128,7 +128,7 @@ describe("Game Details last meeting", () => {
     expectFollowing(trigger, screen.getByText("Understand the matchup"));
   });
 
-  it("expands to the historical scoreboard and accessible internal link, then collapses", async () => {
+  it("expands to only the historical date and accessible internal link, then collapses", async () => {
     const user = userEvent.setup();
     renderMatchup();
     const trigger = screen.getByRole("button", { name: /Last Meeting/ });
@@ -141,27 +141,52 @@ describe("Game Details last meeting", () => {
       name: "View game: Tampa Bay Buccaneers at New Orleans Saints, Oct 26, 2025",
     });
     expect(link).toHaveAttribute("href", "/matchup/20251026_TB@NO?date=2025-10-26");
+    expect(screen.getByText("Oct 26, 2025")).toHaveAttribute("datetime", "2025-10-26");
+    const details = document.getElementById(trigger.getAttribute("aria-controls")!);
+    expect(details).not.toBeNull();
+    expect(details).toHaveTextContent("Oct 26, 2025View game");
+    expect(within(details!).queryByText("TB 23–3 NO")).toBeNull();
+    expect(within(details!).queryByRole("img")).toBeNull();
+    expect(screen.getAllByText("TB 23–3 NO")).toHaveLength(1);
 
     await user.click(trigger);
     expect(trigger).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("link", { name: /^View game:/ })).toBeNull();
   });
 
-  it("preserves away/home orientation and uses only registry-backed logos", async () => {
+  it("preserves historical away/home orientation without a duplicated scoreboard", async () => {
     const user = userEvent.setup();
     renderMatchup();
     await user.click(screen.getByRole("button", { name: /Last Meeting/ }));
 
-    const away = screen.getByTestId("last-meeting-away");
-    const home = screen.getByTestId("last-meeting-home");
-    expect(within(away).getByText("TB")).toBeInTheDocument();
-    expect(within(away).getByText("Away")).toBeInTheDocument();
-    expect(within(away).getByText("23")).toBeInTheDocument();
-    expect(within(away).getByAltText("Tampa Bay Buccaneers logo")).toBeInTheDocument();
-    expect(within(home).getByText("NO")).toBeInTheDocument();
-    expect(within(home).getByText("Home")).toBeInTheDocument();
-    expect(within(home).getByText("3")).toBeInTheDocument();
-    expect(within(home).getByAltText("New Orleans Saints logo")).toBeInTheDocument();
+    const strip = screen.getByTestId("last-meeting");
+    expect(within(strip).getByText("TB 23–3 NO")).toBeInTheDocument();
+    expect(within(strip).getByRole("link", {
+      name: "View game: Tampa Bay Buccaneers at New Orleans Saints, Oct 26, 2025",
+    })).toBeInTheDocument();
+    expect(within(strip).queryByText("Away")).toBeNull();
+    expect(within(strip).queryByText("Home")).toBeNull();
+    expect(within(strip).queryByRole("img")).toBeNull();
+    expect(screen.queryByTestId("last-meeting-away")).toBeNull();
+    expect(screen.queryByTestId("last-meeting-home")).toBeNull();
+  });
+
+  it("supports keyboard disclosure with a separate focusable navigation link", async () => {
+    const user = userEvent.setup();
+    renderMatchup();
+    const trigger = screen.getByRole("button", { name: /Last Meeting/ });
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    const link = screen.getByRole("link", { name: /^View game:/ });
+    expect(trigger).not.toContainElement(link);
+    await user.tab();
+    expect(link).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(trigger).toHaveFocus();
+    await user.keyboard(" ");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("link", { name: /^View game:/ })).toBeNull();
   });
 
   it("accepts a zero-zero tie without suppressing the score", () => {
